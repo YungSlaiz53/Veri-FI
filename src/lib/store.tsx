@@ -16,6 +16,8 @@ import {
   collection,
   doc,
   getDoc,
+  getDocs,
+  limit,
   onSnapshot,
   orderBy,
   query,
@@ -65,16 +67,24 @@ import type {
   ChatMessage,
   Conversation,
   LocationPrompt,
+  MarketAuditEntry,
+  MarketComment,
+  MarketDispute,
+  MarketTradeRecord,
   MoviePredictionItem,
   NavTab,
+  PredictionCategoryId,
+  PredictionMarket,
   RedemptionRecord,
   ReferralRecord,
+  ResolverRole,
   SportsFixture,
   TruthOrDarePrompt,
   UserProfile,
   VerificationMethod,
   WalletAccount,
   WalletLedgerEntry,
+  WalletTokenBalances,
 } from '../types/verifi';
 import {
   calculateWithdrawalBreakdown,
@@ -87,6 +97,29 @@ import {
   validateChallengeCreation,
   validateInternalTransfer,
 } from '../utils/escrowLogic';
+import {
+  canDisputePredictionMarket,
+  canResolvePredictionMarket,
+  computeEffectiveLiquidityFloat,
+  quoteBuyOutcome,
+  quoteSellOutcome,
+  TOKEN_DECIMALS_FACTOR,
+  validatePredictionMarketInput,
+} from '../utils/pmAmmMath';
+import {
+  createPmAmmMarketAndPoolTx,
+  DEVNET_USDC_MINT,
+  executePmAmmBuyTx,
+  executePmAmmRedeemTx,
+  executePmAmmResolveTx,
+  executePmAmmSellTx,
+  fetchUserPositionsForMarkets,
+} from './pmAmm';
+import {
+  deriveSafeUsername,
+  normalizeReferralCode,
+  type AuthRegistrationDraft,
+} from '../utils/authConfig';
 
 export interface ToastMessage {
   id: string;
@@ -155,19 +188,13 @@ interface VeriFiContextValue {
 
   // Auth actions
   enterDemoSandbox: () => void;
-  signInWithGoogle: () => Promise<void>;
+  signInWithGoogle: (draft?: AuthRegistrationDraft) => Promise<void>;
   loginAdminPortal: (username: string, password: string) => Promise<{ ok: boolean; error?: string }>;
-  registerWithEmail: (input: {
-    fullName: string;
-    username: string;
-    email: string;
-    password: string;
-    ageConfirmed: boolean;
-    referralCode?: string;
-  }) => Promise<void>;
+  registerWithEmail: (input: AuthRegistrationDraft) => Promise<void>;
   loginWithEmail: (email: string, password: string) => Promise<void>;
   requestPasswordReset: (email: string) => Promise<void>;
   resendVerificationEmail: () => Promise<void>;
+  refreshEmailVerificationStatus: () => Promise<boolean>;
   updateAccountPassword: (newPassword: string) => Promise<void>;
   logout: () => Promise<void>;
 
@@ -206,6 +233,66 @@ interface VeriFiContextValue {
   reportMessage: (messageId: string) => void;
   toggleBlockUser: (targetUid: string) => void;
   toggleFollowUser: (targetUid: string) => Promise<void>;
+
+  // Prediction Markets (PREDICT pm-AMM)
+  markets: PredictionMarket[];
+  selectedMarketId: string | null;
+  setSelectedMarketId: (id: string | null) => void;
+  openMarketDetail: (marketId: string) => void;
+  marketTrades: MarketTradeRecord[];
+  marketComments: MarketComment[];
+  marketDisputes: MarketDispute[];
+  marketAuditLogs: MarketAuditEntry[];
+  walletTokenBalances: WalletTokenBalances | null;
+  userPositions: Record<string, { yesRaw: number; noRaw: number; lpRaw: number }>;
+  pmAmmMarketCount: number;
+  pmAmmSyncLoading: boolean;
+  pmAmmRpcError: string | null;
+  refreshOnChainMarkets: (force?: boolean) => Promise<void>;
+  refreshWalletBalances: () => Promise<void>;
+  createPredictionMarket: (input: {
+    title: string;
+    description: string;
+    category: PredictionCategoryId;
+    closingTimeIso: string;
+    resolutionRules: string;
+    evidenceSource: string;
+    resolverRole: ResolverRole;
+    disputeWindowHours: number;
+    collateralMint?: string;
+    initialLiquidityUsdc: number;
+    initialProbPct: number;
+    feeBps: number;
+    isDynamic: boolean;
+  }) => Promise<PredictionMarket | null>;
+  tradePredictionMarket: (input: {
+    marketId: string;
+    mode: 'buy' | 'sell';
+    side: 'yes' | 'no';
+    amountUi: number;
+  }) => Promise<boolean>;
+  redeemPredictionMarket: (marketId: string) => Promise<boolean>;
+  resolvePredictionMarket: (input: {
+    marketId: string;
+    winningOutcome: boolean;
+    evidenceUrl: string;
+    notes?: string;
+  }) => Promise<boolean>;
+  submitMarketDispute: (input: {
+    marketId: string;
+    reason: string;
+    evidenceUrl: string;
+  }) => Promise<boolean>;
+  reviewMarketDispute: (
+    disputeId: string,
+    status: 'Under Review' | 'Upheld' | 'Dismissed',
+    note: string
+  ) => Promise<boolean>;
+  addMarketComment: (
+    marketId: string,
+    body: string,
+    sideStance?: 'YES' | 'NO' | 'NEUTRAL'
+  ) => Promise<boolean>;
 
   // Profile, Referrals & Admin actions
   updateUserProfile: (patch: Partial<UserProfile>) => Promise<void>;
@@ -261,7 +348,32 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
   ]);
 
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
-  const [activeTab, setActiveTab] = useState<NavTab>('home');
+  const [initialDeepMarketId] = useState<string | null>(() => {
+    if (typeof window !== 'undefined') {
+      return new URLSearchParams(window.location.search).get('market');
+    }
+    return null;
+  });
+  const [activeTab, setActiveTab] = useState<NavTab>(() => {
+    if (typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('market')) {
+      return 'market_detail';
+    }
+    return 'home';
+  });
+  const [markets, setMarkets] = useState<PredictionMarket[]>([]);
+  const [firestoreMarketMeta, setFirestoreMarketMeta] = useState<Record<string, Partial<PredictionMarket>>>({});
+  const [selectedMarketId, setSelectedMarketId] = useState<string | null>(initialDeepMarketId);
+  const [marketTrades, setMarketTrades] = useState<MarketTradeRecord[]>([]);
+  const [marketComments, setMarketComments] = useState<MarketComment[]>([]);
+  const [marketDisputes, setMarketDisputes] = useState<MarketDispute[]>([]);
+  const [marketAuditLogs, setMarketAuditLogs] = useState<MarketAuditEntry[]>([]);
+  const [walletTokenBalances, setWalletTokenBalances] = useState<WalletTokenBalances | null>(null);
+  const [userPositions, setUserPositions] = useState<
+    Record<string, { yesRaw: number; noRaw: number; lpRaw: number }>
+  >({});
+  const [pmAmmMarketCount, setPmAmmMarketCount] = useState(0);
+  const [pmAmmSyncLoading, setPmAmmSyncLoading] = useState(false);
+  const [pmAmmRpcError, setPmAmmRpcError] = useState<string | null>(null);
   const [sharedChallengeId, setSharedChallengeIdState] = useState<string | null>(() => {
     if (typeof window !== 'undefined') {
       const params = new URLSearchParams(window.location.search);
@@ -331,9 +443,90 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
     setToasts((prev) => prev.filter((t) => t.id !== id));
   };
 
-  // Boot connection checks
+  // Boot connection checks + Live Devnet pm-AMM sync
+  const mergeMarketWithMeta = (
+    onChain: PredictionMarket,
+    meta?: Partial<PredictionMarket>
+  ): PredictionMarket => {
+    if (!meta) return onChain;
+    const isResolvedOnChain = onChain.resolved;
+    const status = isResolvedOnChain
+      ? 'Resolved'
+      : meta.status === 'Disputed'
+      ? 'Disputed'
+      : onChain.status;
+    return {
+      ...onChain,
+      description: meta.description || onChain.description,
+      category: meta.category || onChain.category,
+      resolutionRules: meta.resolutionRules || onChain.resolutionRules,
+      evidenceSource: meta.evidenceSource || onChain.evidenceSource,
+      resolverRole: meta.resolverRole || onChain.resolverRole,
+      resolverDisclosure: meta.resolverDisclosure || onChain.resolverDisclosure,
+      disputeWindowHours: meta.disputeWindowHours ?? onChain.disputeWindowHours,
+      creatorUid: meta.creatorUid || onChain.creatorUid,
+      creatorUsername: meta.creatorUsername || onChain.creatorUsername,
+      resolvedEvidenceUrl: meta.resolvedEvidenceUrl || onChain.resolvedEvidenceUrl,
+      resolvedNotes: meta.resolvedNotes || onChain.resolvedNotes,
+      resolvedTxSignature: meta.resolvedTxSignature || onChain.resolvedTxSignature,
+      status,
+    };
+  };
+
+  const refreshOnChainMarkets = async (force = false) => {
+    setPmAmmSyncLoading(true);
+    setPmAmmRpcError(null);
+    try {
+      const res = await fetch(`/api/markets/onchain${force ? '?force=1' : ''}`);
+      const json = await res.json();
+      if (!res.ok && (!json.markets || json.markets.length === 0)) {
+        throw new Error(json.error || 'Unable to sync Solana Devnet pm-AMM markets.');
+      }
+      const rawMarkets: PredictionMarket[] = Array.isArray(json.markets) ? json.markets : [];
+      const merged = rawMarkets.map((m) => mergeMarketWithMeta(m, firestoreMarketMeta[m.id]));
+      setMarkets(merged);
+      setPmAmmMarketCount(Number(json.marketCount || merged.length));
+      if (merged.length > 0 && !selectedMarketId) {
+        setSelectedMarketId(merged[0].id);
+      }
+      if (json.error) {
+        setPmAmmRpcError(json.error);
+      }
+    } catch (err) {
+      setPmAmmRpcError(
+        err instanceof Error ? err.message : 'Unable to reach Solana Devnet RPC.'
+      );
+    } finally {
+      setPmAmmSyncLoading(false);
+    }
+  };
+
+  const refreshWalletBalances = async () => {
+    if (!currentUser.connectedSolanaPubkey) {
+      setWalletTokenBalances(null);
+      setUserPositions({});
+      return;
+    }
+    try {
+      const res = await fetch(
+        `/api/markets/wallet-balances/${encodeURIComponent(currentUser.connectedSolanaPubkey)}`
+      );
+      const json = await res.json();
+      if (res.ok && json.balances) {
+        setWalletTokenBalances(json.balances);
+      }
+      if (markets.length > 0) {
+        const pos = await fetchUserPositionsForMarkets(currentUser.connectedSolanaPubkey, markets);
+        setUserPositions(pos);
+      }
+    } catch {
+      // Keep prior state on transient RPC error
+    }
+  };
+
   useEffect(() => {
     void testFirestoreConnection();
+    void refreshOnChainMarkets(false);
     fetch('/api/solana/devnet-info')
       .then((r) => r.json())
       .then((data) => {
@@ -346,67 +539,156 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
       });
   }, []);
 
+  useEffect(() => {
+    if (Object.keys(firestoreMarketMeta).length === 0) return;
+    setMarkets((prev) => prev.map((m) => mergeMarketWithMeta(m, firestoreMarketMeta[m.id])));
+  }, [firestoreMarketMeta]);
+
+  useEffect(() => {
+    void refreshWalletBalances();
+  }, [currentUser.connectedSolanaPubkey, markets.length]);
+
+  const pendingAuthDraftRef = React.useRef<Omit<AuthRegistrationDraft, 'password'> | null>(null);
+
+  const loadCachedRegDraft = (uid: string): Omit<AuthRegistrationDraft, 'password'> | null => {
+    if (pendingAuthDraftRef.current) return pendingAuthDraftRef.current;
+    if (typeof window === 'undefined') return null;
+    try {
+      const raw = localStorage.getItem(`verifi_reg_draft_${uid}`);
+      if (!raw) return null;
+      return JSON.parse(raw) as Omit<AuthRegistrationDraft, 'password'>;
+    } catch {
+      return null;
+    }
+  };
+
+  const persistUserDocsFromDraft = async (
+    user: FirebaseUser,
+    draft: Omit<AuthRegistrationDraft, 'password'> | null
+  ) => {
+    const userRef = doc(db, 'users', user.uid);
+    const privateRef = doc(db, 'users', user.uid, 'private', 'info');
+    const [snap, privateSnap] = await Promise.all([getDoc(userRef), getDoc(privateRef)]);
+    const fallbackName = (user.displayName || user.email?.split('@')[0] || 'challenger').replace(
+      /[^a-zA-Z0-9_]/g,
+      '_'
+    );
+    const chosenDisplayName = draft?.name?.trim() || user.displayName || fallbackName;
+    const chosenNickname = draft?.nickname?.trim() || '';
+    const chosenLocation = draft?.location?.trim().toUpperCase() || '';
+    const chosenUsername = deriveSafeUsername(
+      chosenNickname,
+      chosenDisplayName,
+      draft?.gmail || user.email || '',
+      user.uid.slice(0, 6)
+    );
+
+    if (!snap.exists() && user.emailVerified) {
+      const refCode = `VERI-${user.uid.slice(0, 6).toUpperCase()}`;
+      await setDoc(userRef, {
+        uid: user.uid,
+        username: chosenUsername,
+        displayName: chosenDisplayName.slice(0, 64),
+        nickname: chosenNickname.slice(0, 32),
+        bio: 'Veri-Fi Predictor on Solana Devnet.',
+        avatarUrl: user.photoURL || '/src/assets/images/verifi_logo_mark_1795017981359.jpg',
+        showStats: true,
+        completedChallenges: 0,
+        wins: 0,
+        losses: 0,
+        followingIds: [],
+        referralCode: refCode,
+        status: 'active',
+        isOnline: true,
+        joinedAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      await setDoc(privateRef, {
+        uid: user.uid,
+        email: user.email || draft?.gmail || '',
+        ageVerified: true,
+        jurisdictionCode: (chosenLocation || 'GLOBAL').slice(0, 16),
+        dailyStakeLimitSol: 10,
+        blockedUserIds: [],
+        walletVerified: false,
+        updatedAt: serverTimestamp(),
+      });
+      await setDoc(doc(db, 'wallet_accounts', user.uid), {
+        uid: user.uid,
+        availableLamports: 0,
+        lockedLamports: 0,
+        pendingLamports: 0,
+        totalWinningsLamports: 0,
+        updatedAt: serverTimestamp(),
+      });
+
+      const normRef = normalizeReferralCode(draft?.referralCode);
+      if (normRef) {
+        try {
+          const refSnap = await getDocs(
+            query(collection(db, 'users'), where('referralCode', '==', normRef), limit(1))
+          );
+          if (!refSnap.empty) {
+            const referrerDoc = refSnap.docs[0];
+            if (referrerDoc.id !== user.uid) {
+              const referralId = `ref_${user.uid}`;
+              await setDoc(doc(db, 'referrals', referralId), {
+                id: referralId,
+                referrerUid: referrerDoc.id,
+                referredUid: user.uid,
+                referredUsername: chosenNickname || chosenDisplayName || 'member',
+                pointsAwarded: 100,
+                milestone: 'registered',
+                status: 'pending',
+                createdAt: serverTimestamp(),
+              });
+            }
+          }
+        } catch {
+          // Optional referral code attribution should not block user bootstrap
+        }
+      }
+
+      if (typeof window !== 'undefined') {
+        try {
+          localStorage.removeItem(`verifi_reg_draft_${user.uid}`);
+        } catch {
+          // ignore
+        }
+      }
+    }
+    return { snap, privateSnap, chosenUsername, chosenDisplayName, chosenNickname, chosenLocation };
+  };
+
   // Firebase Auth listener
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, async (user) => {
       setFirebaseUser(user);
       if (user) {
         setAuthMode('firebase');
-        const userRef = doc(db, 'users', user.uid);
+        const draft = loadCachedRegDraft(user.uid);
         try {
-          const snap = await getDoc(userRef);
-          const cleanName = (user.displayName || user.email?.split('@')[0] || 'challenger').replace(
-            /[^a-zA-Z0-9_]/g,
-            '_'
-          );
-          if (!snap.exists() && user.emailVerified) {
-            const refCode = `VERI-${user.uid.slice(0, 6).toUpperCase()}`;
-            await setDoc(userRef, {
-              uid: user.uid,
-              username: cleanName.slice(0, 20).toLowerCase() || `user_${user.uid.slice(0, 5)}`,
-              displayName: user.displayName || cleanName,
-              nickname: '',
-              bio: 'Veri-Fi Challenger on Solana Devnet.',
-              avatarUrl: user.photoURL || '/src/assets/images/verifi_logo_mark_1795017981359.jpg',
-              showStats: true,
-              completedChallenges: 0,
-              wins: 0,
-              losses: 0,
-              followingIds: [],
-              referralCode: refCode,
-              status: 'active',
-              isOnline: true,
-              joinedAt: serverTimestamp(),
-              updatedAt: serverTimestamp(),
-            });
-            await setDoc(doc(db, 'users', user.uid, 'private', 'info'), {
-              uid: user.uid,
-              email: user.email || '',
-              ageVerified: true,
-              jurisdictionCode: 'GLOBAL',
-              dailyStakeLimitSol: 10,
-              blockedUserIds: [],
-              walletVerified: false,
-              updatedAt: serverTimestamp(),
-            });
-            await setDoc(doc(db, 'wallet_accounts', user.uid), {
-              uid: user.uid,
-              availableLamports: 0,
-              lockedLamports: 0,
-              pendingLamports: 0,
-              totalWinningsLamports: 0,
-              updatedAt: serverTimestamp(),
-            });
-          }
+          const {
+            snap,
+            privateSnap,
+            chosenUsername,
+            chosenDisplayName,
+            chosenNickname,
+            chosenLocation,
+          } = await persistUserDocsFromDraft(user, draft);
+
           if (snap.exists()) {
             const d = snap.data();
+            const priv = privateSnap.exists() ? privateSnap.data() : null;
             setCurrentUser((prev) => ({
               ...prev,
               uid: user.uid,
-              username: d.username || cleanName,
-              displayName: d.displayName || user.displayName || 'Veri-Fi User',
-              nickname: d.nickname || '',
+              username: d.username || chosenUsername,
+              displayName: draft?.name?.trim() || d.displayName || user.displayName || 'Veri-Fi User',
+              nickname: draft?.nickname?.trim() || d.nickname || '',
               email: user.email || undefined,
+              jurisdictionCode:
+                chosenLocation || (priv?.jurisdictionCode as string) || prev.jurisdictionCode || 'GLOBAL',
               bio: d.bio || '',
               avatarUrl: d.avatarUrl || '/src/assets/images/verifi_logo_mark_1795017981359.jpg',
               showStats: Boolean(d.showStats ?? true),
@@ -423,11 +705,12 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
             setCurrentUser((prev) => ({
               ...prev,
               uid: user.uid,
-              username: cleanName.slice(0, 20).toLowerCase(),
-              displayName: user.displayName || cleanName,
-              nickname: '',
+              username: chosenUsername,
+              displayName: chosenDisplayName,
+              nickname: chosenNickname,
               followingIds: [],
               email: user.email || undefined,
+              jurisdictionCode: chosenLocation || prev.jurisdictionCode || 'GLOBAL',
               isAdmin: user.email === 'blessedogle52@gmail.com',
               emailVerified: user.emailVerified,
               referralCode: `VERI-${user.uid.slice(0, 6).toUpperCase()}`,
@@ -578,11 +861,158 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
       (err) => handleFirestoreError(err, OperationType.LIST, 'users')
     );
 
+    const unsubMarketsMeta = onSnapshot(
+      collection(db, 'prediction_markets'),
+      (snap) => {
+        const map: Record<string, Partial<PredictionMarket>> = {};
+        snap.docs.forEach((docSnap) => {
+          const d = docSnap.data();
+          map[docSnap.id] = {
+            description: d.description,
+            category: d.category,
+            resolutionRules: d.resolutionRules,
+            evidenceSource: d.evidenceSource,
+            resolverRole: d.resolverRole,
+            resolverDisclosure: d.resolverDisclosure,
+            disputeWindowHours: Number(d.disputeWindowHours || 24),
+            creatorUid: d.creatorUid,
+            creatorUsername: d.creatorUsername,
+            status: d.status,
+            resolvedEvidenceUrl: d.resolvedEvidenceUrl,
+            resolvedNotes: d.resolvedNotes,
+            resolvedTxSignature: d.resolvedTxSignature,
+          };
+        });
+        setFirestoreMarketMeta(map);
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, 'prediction_markets')
+    );
+
+    const unsubTrades = onSnapshot(
+      query(collection(db, 'market_trades'), orderBy('createdAt', 'desc')),
+      (snap) => {
+        const list = snap.docs.map((docSnap) => {
+          const d = docSnap.data();
+          return {
+            id: docSnap.id,
+            marketId: d.marketId,
+            onChainMarketId: Number(d.onChainMarketId),
+            marketTitle: d.marketTitle,
+            traderUid: d.traderUid,
+            traderUsername: d.traderUsername,
+            walletPubkey: d.walletPubkey,
+            action: d.action,
+            collateralAmountRaw: Number(d.collateralAmountRaw),
+            sharesAmountRaw: Number(d.sharesAmountRaw),
+            feeAmountRaw: Number(d.feeAmountRaw),
+            impliedProbabilityAfter: Number(d.impliedProbabilityAfter),
+            txSignature: d.txSignature,
+            explorerUrl: `https://explorer.solana.com/tx/${d.txSignature}?cluster=devnet`,
+            status: 'confirmed' as const,
+            createdAt:
+              d.createdAt instanceof Timestamp
+                ? d.createdAt.toDate().toISOString()
+                : new Date().toISOString(),
+          } as MarketTradeRecord;
+        });
+        setMarketTrades(list);
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, 'market_trades')
+    );
+
+    const unsubComments = onSnapshot(
+      query(collection(db, 'market_comments'), orderBy('createdAt', 'desc')),
+      (snap) => {
+        const list = snap.docs.map((docSnap) => {
+          const d = docSnap.data();
+          return {
+            id: docSnap.id,
+            marketId: d.marketId,
+            authorUid: d.authorUid,
+            authorUsername: d.authorUsername,
+            authorNickname: d.authorNickname || '',
+            authorAvatarUrl: '/src/assets/images/verifi_logo_mark_1795017981359.jpg',
+            sideStance: d.sideStance || 'NEUTRAL',
+            body: d.body,
+            createdAt:
+              d.createdAt instanceof Timestamp
+                ? d.createdAt.toDate().toISOString()
+                : new Date().toISOString(),
+          } as MarketComment;
+        });
+        setMarketComments(list);
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, 'market_comments')
+    );
+
+    const unsubDisputes = onSnapshot(
+      query(collection(db, 'market_disputes'), orderBy('createdAt', 'desc')),
+      (snap) => {
+        const list = snap.docs.map((docSnap) => {
+          const d = docSnap.data();
+          return {
+            id: docSnap.id,
+            marketId: d.marketId,
+            onChainMarketId: Number(d.onChainMarketId),
+            marketTitle: d.marketTitle,
+            challengerUid: d.challengerUid,
+            challengerUsername: d.challengerUsername,
+            reason: d.reason,
+            evidenceUrl: d.evidenceUrl,
+            status: d.status,
+            resolutionNote: d.resolutionNote,
+            reviewedBy: d.reviewedBy,
+            createdAt:
+              d.createdAt instanceof Timestamp
+                ? d.createdAt.toDate().toISOString()
+                : new Date().toISOString(),
+            updatedAt:
+              d.updatedAt instanceof Timestamp
+                ? d.updatedAt.toDate().toISOString()
+                : new Date().toISOString(),
+          } as MarketDispute;
+        });
+        setMarketDisputes(list);
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, 'market_disputes')
+    );
+
+    const unsubMarketAudit = onSnapshot(
+      query(collection(db, 'market_audit_logs'), orderBy('createdAt', 'desc')),
+      (snap) => {
+        const list = snap.docs.map((docSnap) => {
+          const d = docSnap.data();
+          return {
+            id: docSnap.id,
+            marketId: d.marketId,
+            onChainMarketId: Number(d.onChainMarketId),
+            actorUid: d.actorUid,
+            actorLabel: d.actorLabel,
+            actorRole: d.actorRole,
+            action: d.action,
+            details: d.details,
+            txSignature: d.txSignature,
+            createdAt:
+              d.createdAt instanceof Timestamp
+                ? d.createdAt.toDate().toISOString()
+                : new Date().toISOString(),
+          } as MarketAuditEntry;
+        });
+        setMarketAuditLogs(list);
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, 'market_audit_logs')
+    );
+
     return () => {
       unsubChallenges();
       unsubWallet();
       unsubLedger();
       unsubUsers();
+      unsubMarketsMeta();
+      unsubTrades();
+      unsubComments();
+      unsubDisputes();
+      unsubMarketAudit();
     };
   }, [authMode, firebaseUser]);
 
@@ -604,11 +1034,84 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
     );
   };
 
-  const signInWithGoogle = async () => {
-    const provider = new GoogleAuthProvider();
-    await signInWithPopup(auth, provider);
-    setActiveTab('home');
-    pushToast('success', 'Signed in with Gmail', 'Connected to Firebase Authentication & Firestore.');
+  const signInWithGoogle = async (draft?: AuthRegistrationDraft) => {
+    pendingAuthDraftRef.current = draft || null;
+    try {
+      const provider = new GoogleAuthProvider();
+      if (draft?.gmail) {
+        provider.setCustomParameters({ login_hint: draft.gmail });
+      }
+      const cred = await signInWithPopup(auth, provider);
+      const user = cred.user;
+
+      if (draft && user.emailVerified) {
+        const userRef = doc(db, 'users', user.uid);
+        const privateRef = doc(db, 'users', user.uid, 'private', 'info');
+        const patchName = draft.name.trim();
+        const patchNick = draft.nickname.trim();
+        const patchLocation = draft.location.trim().toUpperCase();
+
+        if (patchName || patchNick) {
+          const existingSnap = await getDoc(userRef);
+          if (existingSnap.exists()) {
+            await updateDoc(userRef, {
+              ...(patchName ? { displayName: patchName.slice(0, 64) } : {}),
+              ...(patchNick ? { nickname: patchNick.slice(0, 32) } : {}),
+              updatedAt: serverTimestamp(),
+            });
+          }
+        }
+
+        if (patchLocation) {
+          const privSnap = await getDoc(privateRef);
+          if (privSnap.exists()) {
+            await updateDoc(privateRef, {
+              jurisdictionCode: patchLocation.slice(0, 16),
+              updatedAt: serverTimestamp(),
+            });
+          }
+        }
+
+        const normRef = normalizeReferralCode(draft.referralCode);
+        if (normRef) {
+          try {
+            const refSnap = await getDocs(
+              query(collection(db, 'users'), where('referralCode', '==', normRef), limit(1))
+            );
+            if (!refSnap.empty) {
+              const referrerDoc = refSnap.docs[0];
+              if (referrerDoc.id !== user.uid) {
+                const referralId = `ref_${user.uid}`;
+                await setDoc(doc(db, 'referrals', referralId), {
+                  id: referralId,
+                  referrerUid: referrerDoc.id,
+                  referredUid: user.uid,
+                  referredUsername: patchNick || patchName || user.email?.split('@')[0] || 'member',
+                  pointsAwarded: 100,
+                  milestone: 'registered',
+                  status: 'pending',
+                  createdAt: serverTimestamp(),
+                });
+              }
+            }
+          } catch {
+            // Optional referral code attribution should not block login
+          }
+        }
+
+        setCurrentUser((prev) => ({
+          ...prev,
+          ...(patchName ? { displayName: patchName.slice(0, 64) } : {}),
+          ...(patchNick ? { nickname: patchNick.slice(0, 32) } : {}),
+          ...(patchLocation ? { jurisdictionCode: patchLocation.slice(0, 16) } : {}),
+        }));
+      }
+
+      setActiveTab('home');
+      pushToast('success', 'Signed in with Gmail', 'Connected to Firebase Authentication & Firestore.');
+    } finally {
+      pendingAuthDraftRef.current = null;
+    }
   };
 
   const loginAdminPortal = async (
@@ -632,8 +1135,8 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
       setCurrentUser((prev) => ({
         ...prev,
         isAdmin: true,
-        displayName: prev.uid === DEMO_CURRENT_USER.uid ? 'AdminMain' : prev.displayName,
-        username: prev.uid === DEMO_CURRENT_USER.uid ? 'admin_main' : prev.username,
+        displayName: prev.uid === DEMO_CURRENT_USER.uid ? 'ADMIN01' : prev.displayName,
+        username: prev.uid === DEMO_CURRENT_USER.uid ? 'admin01' : prev.username,
         email: json.adminEmail || 'blessedogle52@gmail.com',
       }));
       setAuditLogs((prev) => [
@@ -642,14 +1145,14 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
           adminUid: currentUser.uid,
           adminEmail: json.adminEmail || 'blessedogle52@gmail.com',
           action: 'ADMIN_PORTAL_LOGIN',
-          targetId: json.adminUsername || 'AdminMain',
+          targetId: json.adminUsername || 'ADMIN01',
           details: 'Authenticated via Veri-Fi Admin Login Portal.',
           createdAt: new Date().toISOString(),
         },
         ...prev,
       ]);
       setActiveTab('admin');
-      pushToast('success', 'Admin Console Unlocked', 'Signed in as AdminMain.');
+      pushToast('success', 'Admin Console Unlocked', `Signed in as ${json.adminUsername || 'ADMIN01'}.`);
       return { ok: true };
     } catch (err) {
       return {
@@ -711,30 +1214,88 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
     return null;
   };
 
-  const registerWithEmail = async (input: {
-    fullName: string;
-    username: string;
-    email: string;
-    password: string;
-    ageConfirmed: boolean;
-  }) => {
-    if (!input.ageConfirmed) {
-      throw new Error('You must confirm you are 18+ and eligible in your jurisdiction.');
+  const registerWithEmail = async (input: AuthRegistrationDraft) => {
+    const safeDraft: Omit<AuthRegistrationDraft, 'password'> = {
+      name: input.name.trim(),
+      nickname: input.nickname.trim(),
+      gmail: input.gmail.trim().toLowerCase(),
+      referralCode: normalizeReferralCode(input.referralCode) || undefined,
+      location: input.location.trim().toUpperCase(),
+    };
+    pendingAuthDraftRef.current = safeDraft;
+    try {
+      const cred = await createUserWithEmailAndPassword(auth, safeDraft.gmail, input.password);
+      if (typeof window !== 'undefined') {
+        try {
+          localStorage.setItem(`verifi_reg_draft_${cred.user.uid}`, JSON.stringify(safeDraft));
+        } catch {
+          // ignore storage quota errors
+        }
+      }
+      await updateProfile(cred.user, { displayName: safeDraft.name });
+      await sendEmailVerification(cred.user);
+      setCurrentUser((prev) => ({
+        ...prev,
+        uid: cred.user.uid,
+        username: deriveSafeUsername(
+          safeDraft.nickname,
+          safeDraft.name,
+          safeDraft.gmail,
+          cred.user.uid.slice(0, 6)
+        ),
+        displayName: safeDraft.name,
+        nickname: safeDraft.nickname,
+        email: cred.user.email || safeDraft.gmail,
+        jurisdictionCode: safeDraft.location,
+        emailVerified: cred.user.emailVerified,
+      }));
+      setActiveTab('home');
+      pushToast(
+        'success',
+        'Account registered',
+        'Verification email sent to your Gmail. Verify your email link to unlock full Firestore syncing.'
+      );
+    } catch (err: unknown) {
+      const code = (err as { code?: string })?.code;
+      if (code === 'auth/operation-not-allowed') {
+        throw new Error(
+          'Email/Password login is disabled in Firebase Console. Enable Authentication -> Sign-in method -> Email/Password in your Firebase project.'
+        );
+      }
+      if (code === 'auth/email-already-in-use') {
+        throw new Error('This Gmail is already registered. Switch to Sign In and enter your password.');
+      }
+      throw err;
+    } finally {
+      pendingAuthDraftRef.current = null;
     }
-    const cred = await createUserWithEmailAndPassword(auth, input.email, input.password);
-    await updateProfile(cred.user, { displayName: input.fullName });
-    await sendEmailVerification(cred.user);
-    pushToast(
-      'success',
-      'Account created',
-      'Verification email sent. Please verify your email before writing on-chain or Firestore records.'
-    );
   };
 
   const loginWithEmail = async (email: string, password: string) => {
-    await signInWithEmailAndPassword(auth, email, password);
-    setActiveTab('home');
-    pushToast('success', 'Welcome back to Veri-Fi');
+    try {
+      const cred = await signInWithEmailAndPassword(auth, email.trim().toLowerCase(), password);
+      if (cred.user.emailVerified) {
+        const draft = loadCachedRegDraft(cred.user.uid);
+        await persistUserDocsFromDraft(cred.user, draft);
+      }
+      setActiveTab('home');
+      pushToast('success', 'Welcome back to Veri-Fi');
+    } catch (err: unknown) {
+      const code = (err as { code?: string })?.code;
+      if (code === 'auth/operation-not-allowed') {
+        throw new Error(
+          'Email/Password login is disabled in Firebase Console. Enable Authentication -> Sign-in method -> Email/Password in your Firebase project.'
+        );
+      }
+      if (
+        code === 'auth/invalid-credential' ||
+        code === 'auth/wrong-password' ||
+        code === 'auth/user-not-found'
+      ) {
+        throw new Error('Invalid Gmail or password.');
+      }
+      throw err;
+    }
   };
 
   const requestPasswordReset = async (email: string) => {
@@ -747,6 +1308,22 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
       await sendEmailVerification(auth.currentUser);
       pushToast('success', 'Verification email sent', 'Check your inbox to verify your account.');
     }
+  };
+
+  const refreshEmailVerificationStatus = async (): Promise<boolean> => {
+    if (!auth.currentUser) return false;
+    await auth.currentUser.reload();
+    const updatedUser = auth.currentUser;
+    setFirebaseUser(updatedUser);
+    if (updatedUser.emailVerified) {
+      const draft = loadCachedRegDraft(updatedUser.uid);
+      await persistUserDocsFromDraft(updatedUser, draft);
+      setCurrentUser((prev) => ({ ...prev, emailVerified: true }));
+      pushToast('success', 'Gmail verified', 'Your account and profile are now synced to Firestore.');
+      return true;
+    }
+    pushToast('info', 'Still awaiting verification', 'Open the verification link sent to your Gmail, then click Refresh Status.');
+    return false;
   };
 
   const updateAccountPassword = async (newPassword: string) => {
@@ -1497,6 +2074,12 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
           ...(patch.followingIds !== undefined ? { followingIds: patch.followingIds } : {}),
           updatedAt: serverTimestamp(),
         });
+        if (patch.jurisdictionCode !== undefined) {
+          await updateDoc(doc(db, 'users', firebaseUser.uid, 'private', 'info'), {
+            jurisdictionCode: patch.jurisdictionCode.slice(0, 16),
+            updatedAt: serverTimestamp(),
+          });
+        }
       } catch (err) {
         handleFirestoreError(err, OperationType.UPDATE, `users/${firebaseUser.uid}`);
       }
@@ -1651,6 +2234,753 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
     pushToast('success', 'Official movie outcome published');
   };
 
+  // Prediction Market Actions (PREDICT pm-AMM on Solana Devnet)
+  const openMarketDetail = (marketId: string) => {
+    setSelectedMarketId(marketId);
+    setActiveTab('market_detail');
+  };
+
+  const appendMarketAudit = async (entry: Omit<MarketAuditEntry, 'id' | 'createdAt'>) => {
+    const id = `mal_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    const nowIso = new Date().toISOString();
+    const record: MarketAuditEntry = { id, ...entry, createdAt: nowIso };
+    setMarketAuditLogs((prev) => [record, ...prev]);
+
+    if (authMode === 'firebase' && firebaseUser?.emailVerified) {
+      try {
+        await setDoc(doc(db, 'market_audit_logs', id), {
+          id,
+          marketId: entry.marketId,
+          onChainMarketId: entry.onChainMarketId,
+          actorUid: currentUser.uid,
+          actorLabel: entry.actorLabel.slice(0, 64),
+          actorRole: entry.actorRole.slice(0, 64),
+          action: entry.action,
+          details: entry.details.slice(0, 1200),
+          ...(entry.txSignature ? { txSignature: entry.txSignature } : {}),
+          createdAt: serverTimestamp(),
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, `market_audit_logs/${id}`);
+      }
+    }
+  };
+
+  const recordVerifiedMarketTrade = async (trade: Omit<MarketTradeRecord, 'id' | 'explorerUrl' | 'status' | 'createdAt'>) => {
+    const id = `mtr_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    const nowIso = new Date().toISOString();
+    const rec: MarketTradeRecord = {
+      id,
+      ...trade,
+      explorerUrl: `https://explorer.solana.com/tx/${trade.txSignature}?cluster=devnet`,
+      status: 'confirmed',
+      createdAt: nowIso,
+    };
+    setMarketTrades((prev) => [rec, ...prev]);
+
+    if (authMode === 'firebase' && firebaseUser?.emailVerified) {
+      try {
+        await setDoc(doc(db, 'market_trades', id), {
+          id,
+          marketId: trade.marketId,
+          onChainMarketId: trade.onChainMarketId,
+          marketTitle: trade.marketTitle.slice(0, 128),
+          traderUid: currentUser.uid,
+          traderUsername: trade.traderUsername.slice(0, 32),
+          walletPubkey: trade.walletPubkey,
+          action: trade.action,
+          collateralAmountRaw: Math.round(trade.collateralAmountRaw),
+          sharesAmountRaw: Math.round(trade.sharesAmountRaw),
+          feeAmountRaw: Math.round(trade.feeAmountRaw),
+          impliedProbabilityAfter: Math.min(1, Math.max(0, trade.impliedProbabilityAfter)),
+          txSignature: trade.txSignature,
+          createdAt: serverTimestamp(),
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, `market_trades/${id}`);
+      }
+    }
+  };
+
+  const createPredictionMarket = async (input: {
+    title: string;
+    description: string;
+    category: PredictionCategoryId;
+    closingTimeIso: string;
+    resolutionRules: string;
+    evidenceSource: string;
+    resolverRole: ResolverRole;
+    disputeWindowHours: number;
+    collateralMint?: string;
+    initialLiquidityUsdc: number;
+    initialProbPct: number;
+    feeBps: number;
+    isDynamic: boolean;
+  }): Promise<PredictionMarket | null> => {
+    const validation = validatePredictionMarketInput({
+      title: input.title,
+      description: input.description,
+      category: input.category,
+      resolutionRules: input.resolutionRules,
+      evidenceSource: input.evidenceSource,
+      closingTimeIso: input.closingTimeIso,
+      initialLiquidityUsdc: input.initialLiquidityUsdc,
+      initialProbPct: input.initialProbPct,
+      feeBps: input.feeBps,
+    });
+    if (!validation.ok) {
+      pushToast('error', 'Invalid market configuration', validation.error);
+      return null;
+    }
+
+    if (!currentUser.connectedSolanaPubkey || !currentUser.walletProvider) {
+      pushToast(
+        'error',
+        'Connect Phantom or Solflare on Devnet',
+        'Creating a prediction market requires signing a real Solana Devnet create_market + initialize_pool transaction.'
+      );
+      return null;
+    }
+
+    const resolutionTimeUnix = Math.floor(Date.parse(input.closingTimeIso) / 1000);
+    const collateralMint = input.collateralMint || DEVNET_USDC_MINT;
+
+    try {
+      const txResult = await createPmAmmMarketAndPoolTx({
+        providerName: currentUser.walletProvider,
+        authorityPubkeyStr: currentUser.connectedSolanaPubkey,
+        title: input.title.trim(),
+        resolutionTimeUnix,
+        collateralMintStr: collateralMint,
+        initialLiquidityUi: input.initialLiquidityUsdc,
+        feeBps: input.feeBps,
+        initialProbPct: input.initialProbPct,
+        isDynamic: input.isDynamic,
+      });
+
+      await fetch('/api/markets/verify-tx', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ signature: txResult.signature }),
+      }).catch(() => {});
+
+      const marketId = `pm_${txResult.onChainMarketId}`;
+      const resolverDisclosure = `Disclosed authority ${currentUser.connectedSolanaPubkey} (@${currentUser.username}) signs on-chain resolution after closing time (${input.disputeWindowHours}h dispute window).`;
+      const nowIso = new Date().toISOString();
+
+      if (authMode === 'firebase' && firebaseUser?.emailVerified) {
+        try {
+          await setDoc(doc(db, 'prediction_markets', marketId), {
+            id: marketId,
+            onChainMarketId: txResult.onChainMarketId,
+            marketPda: txResult.marketPda,
+            poolPda: txResult.poolPda,
+            yesMint: txResult.yesMint,
+            noMint: txResult.noMint,
+            collateralMint,
+            authorityPubkey: currentUser.connectedSolanaPubkey,
+            creatorUid: currentUser.uid,
+            creatorUsername: currentUser.username,
+            title: input.title.trim(),
+            description: input.description.trim(),
+            category: input.category,
+            closingTime: Timestamp.fromDate(new Date(input.closingTimeIso)),
+            resolutionRules: input.resolutionRules.trim(),
+            evidenceSource: input.evidenceSource.trim(),
+            resolverRole: input.resolverRole,
+            resolverDisclosure,
+            disputeWindowHours: input.disputeWindowHours,
+            status: 'Open',
+            resolved: false,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        } catch (err) {
+          handleFirestoreError(err, OperationType.CREATE, `prediction_markets/${marketId}`);
+        }
+      }
+
+      setFirestoreMarketMeta((prev) => ({
+        ...prev,
+        [marketId]: {
+          description: input.description.trim(),
+          category: input.category,
+          resolutionRules: input.resolutionRules.trim(),
+          evidenceSource: input.evidenceSource.trim(),
+          resolverRole: input.resolverRole,
+          resolverDisclosure,
+          disputeWindowHours: input.disputeWindowHours,
+          creatorUid: currentUser.uid,
+          creatorUsername: currentUser.username,
+        },
+      }));
+
+      await recordVerifiedMarketTrade({
+        marketId,
+        onChainMarketId: txResult.onChainMarketId,
+        marketTitle: input.title.trim(),
+        traderUid: currentUser.uid,
+        traderUsername: currentUser.username,
+        walletPubkey: currentUser.connectedSolanaPubkey,
+        action: 'create_market',
+        collateralAmountRaw: Math.floor(input.initialLiquidityUsdc * TOKEN_DECIMALS_FACTOR),
+        sharesAmountRaw: 0,
+        feeAmountRaw: 0,
+        impliedProbabilityAfter: input.initialProbPct / 100,
+        txSignature: txResult.signature,
+      });
+
+      await appendMarketAudit({
+        marketId,
+        onChainMarketId: txResult.onChainMarketId,
+        actorUid: currentUser.uid,
+        actorLabel: `@${currentUser.username}`,
+        actorRole: input.resolverRole,
+        action: 'MARKET_CREATED',
+        details: `Created on-chain pm-AMM market #${txResult.onChainMarketId} with ${input.initialLiquidityUsdc} USDC liquidity and evidence source ${input.evidenceSource.trim()}.`,
+        txSignature: txResult.signature,
+      });
+
+      await refreshOnChainMarkets(true);
+      await refreshWalletBalances();
+
+      const created: PredictionMarket = {
+        id: marketId,
+        onChainMarketId: txResult.onChainMarketId,
+        marketPda: txResult.marketPda,
+        poolPda: txResult.poolPda,
+        yesMint: txResult.yesMint,
+        noMint: txResult.noMint,
+        lpMint: txResult.lpMint,
+        collateralMint,
+        collateralSymbol: 'USDC',
+        collateralDecimals: 6,
+        authorityPubkey: currentUser.connectedSolanaPubkey,
+        creatorUid: currentUser.uid,
+        creatorUsername: currentUser.username,
+        title: input.title.trim(),
+        description: input.description.trim(),
+        category: input.category,
+        closingTime: input.closingTimeIso,
+        resolutionTimeUnix,
+        resolutionRules: input.resolutionRules.trim(),
+        evidenceSource: input.evidenceSource.trim(),
+        resolverRole: input.resolverRole,
+        resolverDisclosure,
+        disputeWindowHours: input.disputeWindowHours,
+        status: 'Open',
+        resolved: false,
+        winningOutcome: null,
+        hasPool: true,
+        isDynamic: input.isDynamic,
+        feeBps: input.feeBps,
+        yesReserveRaw: 0,
+        noReserveRaw: 0,
+        totalCollateralRaw: Math.floor(input.initialLiquidityUsdc * TOKEN_DECIMALS_FACTOR),
+        liquidityParamRaw: '0',
+        initialLiquidityRaw: '0',
+        creationTimeUnix: Math.floor(Date.now() / 1000),
+        yesProbability: input.initialProbPct / 100,
+        noProbability: 1 - input.initialProbPct / 100,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        onChainSynced: true,
+      };
+
+      pushToast(
+        'success',
+        'Prediction market deployed on Solana Devnet',
+        `Market #${txResult.onChainMarketId} live on PREDICT pm-AMM.`
+      );
+      openMarketDetail(marketId);
+      return created;
+    } catch (err) {
+      pushToast(
+        'error',
+        'Market deployment failed',
+        err instanceof Error ? err.message : 'Transaction rejected or failed on Devnet.'
+      );
+      return null;
+    }
+  };
+
+  const tradePredictionMarket = async (input: {
+    marketId: string;
+    mode: 'buy' | 'sell';
+    side: 'yes' | 'no';
+    amountUi: number;
+  }): Promise<boolean> => {
+    const market = markets.find((m) => m.id === input.marketId);
+    if (!market) {
+      pushToast('error', 'Market not found');
+      return false;
+    }
+    if (market.resolved) {
+      pushToast('error', 'Market already resolved', 'Redeem winning shares in Portfolio or Market Details.');
+      return false;
+    }
+    if (!currentUser.connectedSolanaPubkey || !currentUser.walletProvider) {
+      pushToast(
+        'error',
+        'Connect Phantom or Solflare on Devnet',
+        'Trades execute directly against PREDICT pm-AMM on Solana Devnet using your connected wallet.'
+      );
+      return false;
+    }
+    if (!Number.isFinite(input.amountUi) || input.amountUi <= 0) {
+      pushToast('error', 'Enter a positive trade amount');
+      return false;
+    }
+
+    const effL = computeEffectiveLiquidityFloat({
+      liquidityParamRaw: market.liquidityParamRaw,
+      isDynamic: market.isDynamic,
+      creationTimeUnix: market.creationTimeUnix,
+      maturityTimeUnix: market.resolutionTimeUnix,
+    });
+
+    try {
+      if (input.mode === 'buy') {
+        const quote = quoteBuyOutcome({
+          side: input.side,
+          collateralInUi: input.amountUi,
+          feeBps: market.feeBps,
+          yesReserveRaw: market.yesReserveRaw,
+          noReserveRaw: market.noReserveRaw,
+          effectiveLiquidityFloat: effL,
+        });
+        if (!quote) throw new Error('Unable to compute pm-AMM buy quote for this pool.');
+
+        const availColRaw =
+          market.collateralSymbol === 'USDG'
+            ? walletTokenBalances?.usdgRaw ?? 0
+            : walletTokenBalances?.usdcRaw ?? 0;
+        if (walletTokenBalances && availColRaw < quote.collateralInRaw) {
+          throw new Error(
+            `Insufficient Devnet ${market.collateralSymbol} in wallet. Need ${input.amountUi.toFixed(2)} ${market.collateralSymbol}.`
+          );
+        }
+
+        const expectedSwapOut = Math.max(0, quote.expectedSharesRaw - quote.netCollateralRaw);
+        const minSwapOutRaw = Math.floor(expectedSwapOut * 0.96);
+
+        const sig = await executePmAmmBuyTx({
+          providerName: currentUser.walletProvider,
+          userPubkeyStr: currentUser.connectedSolanaPubkey,
+          market,
+          side: input.side,
+          collateralAmountRaw: quote.collateralInRaw,
+          minSwapOutRaw,
+        });
+
+        await fetch('/api/markets/verify-tx', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ signature: sig }),
+        }).catch(() => {});
+
+        await recordVerifiedMarketTrade({
+          marketId: market.id,
+          onChainMarketId: market.onChainMarketId,
+          marketTitle: market.title,
+          traderUid: currentUser.uid,
+          traderUsername: currentUser.username,
+          walletPubkey: currentUser.connectedSolanaPubkey,
+          action: input.side === 'yes' ? 'buy_yes' : 'buy_no',
+          collateralAmountRaw: quote.collateralInRaw,
+          sharesAmountRaw: quote.expectedSharesRaw,
+          feeAmountRaw: quote.feeRaw,
+          impliedProbabilityAfter: input.side === 'yes' ? quote.probAfter : 1 - quote.probAfter,
+          txSignature: sig,
+        });
+
+        await refreshOnChainMarkets(true);
+        await refreshWalletBalances();
+        pushToast(
+          'success',
+          `Bought ${input.side.toUpperCase()} position on Devnet`,
+          `Confirmed tx ${sig.slice(0, 8)}...`
+        );
+        return true;
+      } else {
+        const quote = quoteSellOutcome({
+          side: input.side,
+          sharesInUi: input.amountUi,
+          feeBps: market.feeBps,
+          yesReserveRaw: market.yesReserveRaw,
+          noReserveRaw: market.noReserveRaw,
+          effectiveLiquidityFloat: effL,
+        });
+        if (!quote) throw new Error('Unable to compute pm-AMM sell quote for this pool.');
+
+        const pos = userPositions[market.id];
+        const heldRaw = input.side === 'yes' ? pos?.yesRaw ?? 0 : pos?.noRaw ?? 0;
+        if (heldRaw < quote.sharesInRaw) {
+          throw new Error(
+            `Insufficient ${input.side.toUpperCase()} shares in wallet to sell ${input.amountUi} shares.`
+          );
+        }
+
+        const sig = await executePmAmmSellTx({
+          providerName: currentUser.walletProvider,
+          userPubkeyStr: currentUser.connectedSolanaPubkey,
+          market,
+          side: input.side,
+          swapKRaw: quote.optimalSwapKRaw,
+          mergedPairsRaw: quote.mergedPairsRaw,
+        });
+
+        await fetch('/api/markets/verify-tx', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ signature: sig }),
+        }).catch(() => {});
+
+        await recordVerifiedMarketTrade({
+          marketId: market.id,
+          onChainMarketId: market.onChainMarketId,
+          marketTitle: market.title,
+          traderUid: currentUser.uid,
+          traderUsername: currentUser.username,
+          walletPubkey: currentUser.connectedSolanaPubkey,
+          action: input.side === 'yes' ? 'sell_yes' : 'sell_no',
+          collateralAmountRaw: quote.expectedCollateralOutRaw,
+          sharesAmountRaw: quote.sharesInRaw,
+          feeAmountRaw: quote.feeRaw,
+          impliedProbabilityAfter: input.side === 'yes' ? quote.probAfter : 1 - quote.probAfter,
+          txSignature: sig,
+        });
+
+        await refreshOnChainMarkets(true);
+        await refreshWalletBalances();
+        pushToast(
+          'success',
+          `Sold ${input.side.toUpperCase()} shares on Devnet`,
+          `Confirmed tx ${sig.slice(0, 8)}...`
+        );
+        return true;
+      }
+    } catch (err) {
+      pushToast(
+        'error',
+        'On-chain trade failed',
+        err instanceof Error ? err.message : 'Transaction rejected or failed.'
+      );
+      return false;
+    }
+  };
+
+  const redeemPredictionMarket = async (marketId: string): Promise<boolean> => {
+    const market = markets.find((m) => m.id === marketId);
+    if (!market) return false;
+    if (!market.resolved) {
+      pushToast('error', 'Market not resolved yet', 'Redemption opens after on-chain outcome resolution.');
+      return false;
+    }
+    if (!currentUser.connectedSolanaPubkey || !currentUser.walletProvider) {
+      pushToast('error', 'Connect Phantom or Solflare to redeem winning shares');
+      return false;
+    }
+    try {
+      const sig = await executePmAmmRedeemTx({
+        providerName: currentUser.walletProvider,
+        userPubkeyStr: currentUser.connectedSolanaPubkey,
+        market,
+      });
+
+      await fetch('/api/markets/verify-tx', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ signature: sig }),
+      }).catch(() => {});
+
+      const pos = userPositions[market.id];
+      const winningSharesRaw = market.winningOutcome ? pos?.yesRaw ?? 0 : pos?.noRaw ?? 0;
+
+      await recordVerifiedMarketTrade({
+        marketId: market.id,
+        onChainMarketId: market.onChainMarketId,
+        marketTitle: market.title,
+        traderUid: currentUser.uid,
+        traderUsername: currentUser.username,
+        walletPubkey: currentUser.connectedSolanaPubkey,
+        action: 'redeem',
+        collateralAmountRaw: winningSharesRaw,
+        sharesAmountRaw: winningSharesRaw,
+        feeAmountRaw: 0,
+        impliedProbabilityAfter: market.winningOutcome ? 1 : 0,
+        txSignature: sig,
+      });
+
+      await refreshOnChainMarkets(true);
+      await refreshWalletBalances();
+      pushToast('success', 'Winnings redeemed on Solana Devnet', `Confirmed tx ${sig.slice(0, 8)}...`);
+      return true;
+    } catch (err) {
+      pushToast(
+        'error',
+        'Redemption failed',
+        err instanceof Error ? err.message : 'Unable to redeem winning shares.'
+      );
+      return false;
+    }
+  };
+
+  const resolvePredictionMarket = async (input: {
+    marketId: string;
+    winningOutcome: boolean;
+    evidenceUrl: string;
+    notes?: string;
+  }): Promise<boolean> => {
+    const market = markets.find((m) => m.id === input.marketId);
+    if (!market) return false;
+
+    const guard = canResolvePredictionMarket({
+      resolved: market.resolved,
+      resolutionTimeUnix: market.resolutionTimeUnix,
+      authorityPubkey: market.authorityPubkey,
+      signerPubkey: currentUser.connectedSolanaPubkey,
+      evidenceUrl: input.evidenceUrl,
+    });
+    if (!guard.ok) {
+      pushToast('error', 'Resolution blocked', guard.error);
+      return false;
+    }
+    if (!currentUser.walletProvider || !currentUser.connectedSolanaPubkey) {
+      pushToast('error', 'Connect the disclosed authority wallet to sign resolve_market');
+      return false;
+    }
+
+    try {
+      const sig = await executePmAmmResolveTx({
+        providerName: currentUser.walletProvider,
+        authorityPubkeyStr: currentUser.connectedSolanaPubkey,
+        marketPdaStr: market.marketPda,
+        winningOutcome: input.winningOutcome,
+      });
+
+      await fetch('/api/markets/verify-tx', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ signature: sig }),
+      }).catch(() => {});
+
+      if (authMode === 'firebase' && firebaseUser?.emailVerified && market.creatorUid === currentUser.uid) {
+        try {
+          await updateDoc(doc(db, 'prediction_markets', market.id), {
+            status: 'Resolved',
+            resolved: true,
+            winningOutcome: input.winningOutcome,
+            resolvedEvidenceUrl: input.evidenceUrl.trim(),
+            resolvedNotes: input.notes?.trim() || '',
+            resolvedTxSignature: sig,
+            updatedAt: serverTimestamp(),
+          });
+        } catch (err) {
+          handleFirestoreError(err, OperationType.UPDATE, `prediction_markets/${market.id}`);
+        }
+      }
+
+      await appendMarketAudit({
+        marketId: market.id,
+        onChainMarketId: market.onChainMarketId,
+        actorUid: currentUser.uid,
+        actorLabel: `@${currentUser.username}`,
+        actorRole: market.resolverRole,
+        action: 'MARKET_RESOLVED_ONCHAIN',
+        details: `Resolved on-chain as ${input.winningOutcome ? 'YES' : 'NO'} with evidence ${input.evidenceUrl.trim()}.`,
+        txSignature: sig,
+      });
+
+      await refreshOnChainMarkets(true);
+      pushToast(
+        'success',
+        `Market #${market.onChainMarketId} resolved on-chain`,
+        `Outcome: ${input.winningOutcome ? 'YES' : 'NO'} · Holders can now redeem.`
+      );
+      return true;
+    } catch (err) {
+      pushToast(
+        'error',
+        'On-chain resolution failed',
+        err instanceof Error ? err.message : 'Transaction rejected or failed.'
+      );
+      return false;
+    }
+  };
+
+  const submitMarketDispute = async (input: {
+    marketId: string;
+    reason: string;
+    evidenceUrl: string;
+  }): Promise<boolean> => {
+    const market = markets.find((m) => m.id === input.marketId);
+    if (!market) return false;
+    const guard = canDisputePredictionMarket({
+      status: market.status,
+      resolved: market.resolved,
+      reason: input.reason,
+      evidenceUrl: input.evidenceUrl,
+    });
+    if (!guard.ok) {
+      pushToast('error', 'Cannot file dispute', guard.error);
+      return false;
+    }
+
+    const id = `disp_${Date.now().toString(36)}`;
+    const nowIso = new Date().toISOString();
+    const dispute: MarketDispute = {
+      id,
+      marketId: market.id,
+      onChainMarketId: market.onChainMarketId,
+      marketTitle: market.title,
+      challengerUid: currentUser.uid,
+      challengerUsername: currentUser.username,
+      reason: input.reason.trim(),
+      evidenceUrl: input.evidenceUrl.trim(),
+      status: 'Open',
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    setMarketDisputes((prev) => [dispute, ...prev]);
+    if (!market.resolved) {
+      setMarkets((prev) =>
+        prev.map((m) => (m.id === market.id ? { ...m, status: 'Disputed', updatedAt: nowIso } : m))
+      );
+    }
+
+    if (authMode === 'firebase' && firebaseUser?.emailVerified) {
+      try {
+        await setDoc(doc(db, 'market_disputes', id), {
+          id,
+          marketId: market.id,
+          onChainMarketId: market.onChainMarketId,
+          marketTitle: market.title.slice(0, 128),
+          challengerUid: currentUser.uid,
+          challengerUsername: currentUser.username,
+          reason: input.reason.trim(),
+          evidenceUrl: input.evidenceUrl.trim(),
+          status: 'Open',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, `market_disputes/${id}`);
+      }
+    }
+
+    await appendMarketAudit({
+      marketId: market.id,
+      onChainMarketId: market.onChainMarketId,
+      actorUid: currentUser.uid,
+      actorLabel: `@${currentUser.username}`,
+      actorRole: 'market_participant',
+      action: 'DISPUTE_FILED',
+      details: `Dispute submitted: ${input.reason.trim()} (Evidence: ${input.evidenceUrl.trim()})`,
+    });
+
+    pushToast('info', 'Dispute submitted for public verification', 'Recorded in immutable audit trail.');
+    return true;
+  };
+
+  const reviewMarketDispute = async (
+    disputeId: string,
+    status: 'Under Review' | 'Upheld' | 'Dismissed',
+    note: string
+  ): Promise<boolean> => {
+    if (!currentUser.isAdmin) {
+      pushToast('error', 'Unauthorized', 'Only governance reviewers can update dispute status.');
+      return false;
+    }
+    const target = marketDisputes.find((d) => d.id === disputeId);
+    if (!target) return false;
+    const nowIso = new Date().toISOString();
+    setMarketDisputes((prev) =>
+      prev.map((d) =>
+        d.id === disputeId
+          ? {
+              ...d,
+              status,
+              resolutionNote: note.trim(),
+              reviewedBy: currentUser.email || 'ADMIN01',
+              updatedAt: nowIso,
+            }
+          : d
+      )
+    );
+
+    if (authMode === 'firebase' && firebaseUser?.emailVerified) {
+      try {
+        await updateDoc(doc(db, 'market_disputes', disputeId), {
+          status,
+          resolutionNote: note.trim(),
+          reviewedBy: currentUser.email || 'ADMIN01',
+          updatedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `market_disputes/${disputeId}`);
+      }
+    }
+
+    await appendMarketAudit({
+      marketId: target.marketId,
+      onChainMarketId: target.onChainMarketId,
+      actorUid: currentUser.uid,
+      actorLabel: currentUser.email || 'ADMIN01',
+      actorRole: 'community_dispute_panel',
+      action: 'DISPUTE_REVIEWED',
+      details: `Dispute ${disputeId} marked ${status}: ${note.trim()}. (On-chain market outcome cannot be silently altered.)`,
+    });
+
+    pushToast('success', 'Dispute review logged', `Marked ${status} in public audit log.`);
+    return true;
+  };
+
+  const addMarketComment = async (
+    marketId: string,
+    body: string,
+    sideStance: 'YES' | 'NO' | 'NEUTRAL' = 'NEUTRAL'
+  ): Promise<boolean> => {
+    const text = body.trim();
+    if (text.length < 2) {
+      pushToast('error', 'Comment too short');
+      return false;
+    }
+    const id = `mc_${Date.now().toString(36)}`;
+    const nowIso = new Date().toISOString();
+    const comment: MarketComment = {
+      id,
+      marketId,
+      authorUid: currentUser.uid,
+      authorUsername: currentUser.username,
+      authorNickname: currentUser.nickname,
+      authorAvatarUrl: currentUser.avatarUrl,
+      sideStance,
+      body: text,
+      createdAt: nowIso,
+    };
+    setMarketComments((prev) => [comment, ...prev]);
+
+    if (authMode === 'firebase' && firebaseUser?.emailVerified) {
+      try {
+        await setDoc(doc(db, 'market_comments', id), {
+          id,
+          marketId,
+          authorUid: currentUser.uid,
+          authorUsername: currentUser.username,
+          authorNickname: currentUser.nickname || '',
+          sideStance,
+          body: text,
+          createdAt: serverTimestamp(),
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, `market_comments/${id}`);
+      }
+    }
+    return true;
+  };
+
   const value = useMemo<VeriFiContextValue>(
     () => ({
       authMode,
@@ -1694,6 +3024,7 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
       loginWithEmail,
       requestPasswordReset,
       resendVerificationEmail,
+      refreshEmailVerificationStatus,
       updateAccountPassword,
       logout,
       createChallenge,
@@ -1713,6 +3044,28 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
       reportMessage,
       toggleBlockUser,
       toggleFollowUser,
+      markets,
+      selectedMarketId,
+      setSelectedMarketId,
+      openMarketDetail,
+      marketTrades,
+      marketComments,
+      marketDisputes,
+      marketAuditLogs,
+      walletTokenBalances,
+      userPositions,
+      pmAmmMarketCount,
+      pmAmmSyncLoading,
+      pmAmmRpcError,
+      refreshOnChainMarkets,
+      refreshWalletBalances,
+      createPredictionMarket,
+      tradePredictionMarket,
+      redeemPredictionMarket,
+      resolvePredictionMarket,
+      submitMarketDispute,
+      reviewMarketDispute,
+      addMarketComment,
       updateUserProfile,
       requestAccountDeletion,
       redeemReward,
@@ -1750,6 +3103,17 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
       sharedChallengeId,
       veriBotOpen,
       veriBotContextChallenge,
+      markets,
+      selectedMarketId,
+      marketTrades,
+      marketComments,
+      marketDisputes,
+      marketAuditLogs,
+      walletTokenBalances,
+      userPositions,
+      pmAmmMarketCount,
+      pmAmmSyncLoading,
+      pmAmmRpcError,
     ]
   );
 

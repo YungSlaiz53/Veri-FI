@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { CheckCircle2, ShieldAlert } from 'lucide-react';
 import { useVeriFi } from '../lib/store';
+import { formatLocationLabel, LOCATION_OPTIONS } from '../utils/authConfig';
 
 export function ProfileSettingsView({ mode }: { mode: 'profile' | 'settings' }) {
   const {
@@ -8,6 +9,8 @@ export function ProfileSettingsView({ mode }: { mode: 'profile' | 'settings' }) 
     users,
     updateUserProfile,
     resendVerificationEmail,
+    refreshEmailVerificationStatus,
+    updateAccountPassword,
     toggleBlockUser,
     requestAccountDeletion,
     setActiveTab,
@@ -15,14 +18,18 @@ export function ProfileSettingsView({ mode }: { mode: 'profile' | 'settings' }) 
 
   const [displayName, setDisplayName] = useState(currentUser.displayName);
   const [nickname, setNickname] = useState(currentUser.nickname || '');
+  const [jurisdictionCode, setJurisdictionCode] = useState(currentUser.jurisdictionCode || 'US');
   const [bio, setBio] = useState(currentUser.bio);
   const [showStats, setShowStats] = useState(currentUser.showStats);
   const [notificationsEnabled, setNotificationsEnabled] = useState(currentUser.notificationsEnabled);
   const [dailyLimit, setDailyLimit] = useState(String(currentUser.dailyStakeLimitSol));
+  const [newPassword, setNewPassword] = useState('');
+  const [passwordStatus, setPasswordStatus] = useState<string | null>(null);
 
   useEffect(() => {
     setDisplayName(currentUser.displayName);
     setNickname(currentUser.nickname || '');
+    setJurisdictionCode(currentUser.jurisdictionCode || 'US');
     setBio(currentUser.bio);
     setShowStats(currentUser.showStats);
     setNotificationsEnabled(currentUser.notificationsEnabled);
@@ -30,6 +37,7 @@ export function ProfileSettingsView({ mode }: { mode: 'profile' | 'settings' }) 
   }, [
     currentUser.displayName,
     currentUser.nickname,
+    currentUser.jurisdictionCode,
     currentUser.bio,
     currentUser.showStats,
     currentUser.notificationsEnabled,
@@ -41,6 +49,7 @@ export function ProfileSettingsView({ mode }: { mode: 'profile' | 'settings' }) 
     await updateUserProfile({
       displayName: displayName.trim(),
       nickname: nickname.trim().slice(0, 32),
+      jurisdictionCode: jurisdictionCode.trim().toUpperCase(),
       bio: bio.trim(),
       showStats,
       notificationsEnabled,
@@ -76,7 +85,7 @@ export function ProfileSettingsView({ mode }: { mode: 'profile' | 'settings' }) 
               )}
             </h2>
             <p className="text-xs text-slate-400">
-              @{currentUser.username} · Joined {new Date(currentUser.joinedAt).toLocaleDateString()} · Referral: {currentUser.referralCode}
+              @{currentUser.username} · {formatLocationLabel(currentUser.jurisdictionCode)} · Joined {new Date(currentUser.joinedAt).toLocaleDateString()} · Referral: {currentUser.referralCode}
             </p>
             <p className="text-xs text-sky-300">
               {currentUser.completedChallenges} completed · {currentUser.wins}W / {currentUser.losses}L · {currentUser.followingIds.length} following
@@ -98,10 +107,10 @@ export function ProfileSettingsView({ mode }: { mode: 'profile' | 'settings' }) 
         className="rounded-2xl bg-[#0D101B] border border-white/10 p-6 space-y-4"
       >
         <h2 className="text-base font-semibold text-white">Profile & Nickname</h2>
-        <div className="grid sm:grid-cols-3 gap-4">
+        <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-4 items-end">
           <div>
             <label htmlFor="prof-nickname" className="block text-xs text-slate-400 mb-1">
-              Nickname (shown to followers & chat)
+              Nickname <span className="text-slate-500">(Followers &amp; Chat)</span>
             </label>
             <input
               id="prof-nickname"
@@ -126,8 +135,25 @@ export function ProfileSettingsView({ mode }: { mode: 'profile' | 'settings' }) 
             />
           </div>
           <div>
+            <label htmlFor="prof-location" className="block text-xs text-slate-400 mb-1">
+              Location
+            </label>
+            <select
+              id="prof-location"
+              value={jurisdictionCode}
+              onChange={(e) => setJurisdictionCode(e.target.value)}
+              className="w-full px-3.5 py-2.5 rounded-xl bg-[#07080D] border border-white/15 text-sm text-white focus:outline-none focus:border-violet-500"
+            >
+              {LOCATION_OPTIONS.map((loc) => (
+                <option key={loc.code} value={loc.code}>
+                  {loc.label}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
             <label htmlFor="prof-limit" className="block text-xs text-slate-400 mb-1">
-              Daily Stake Limit (SOL · Responsible Use)
+              Daily Stake Limit (SOL)
             </label>
             <input
               id="prof-limit"
@@ -187,12 +213,12 @@ export function ProfileSettingsView({ mode }: { mode: 'profile' | 'settings' }) 
       {/* Account Security & Blocked Users */}
       <div className="grid md:grid-cols-2 gap-6">
         <div className="rounded-2xl bg-[#0D101B] border border-white/10 p-6 space-y-4">
-          <h2 className="text-base font-semibold text-white">Gmail Account Security</h2>
+          <h2 className="text-base font-semibold text-white">Account Security (Gmail &amp; Password)</h2>
           <div className="flex items-center justify-between text-xs">
-            <span className="text-slate-300">Authentication Provider</span>
-            <span className="text-sky-300 font-medium">Google (Gmail)</span>
+            <span className="text-slate-300">Authentication Method</span>
+            <span className="text-sky-300 font-medium">Gmail &amp; Password</span>
           </div>
-          <div className="flex items-center justify-between text-xs">
+          <div className="flex items-center justify-between gap-2 text-xs">
             <span className="text-slate-300">Email Verification</span>
             {currentUser.emailVerified ? (
               <span className="inline-flex items-center gap-1 text-emerald-300">
@@ -200,18 +226,62 @@ export function ProfileSettingsView({ mode }: { mode: 'profile' | 'settings' }) 
                 Verified
               </span>
             ) : (
-              <button
-                type="button"
-                onClick={resendVerificationEmail}
-                className="text-sky-400 hover:text-sky-300"
-              >
-                Send Verification Email
-              </button>
+              <div className="flex items-center gap-3">
+                <button
+                  type="button"
+                  onClick={resendVerificationEmail}
+                  className="text-sky-400 hover:text-sky-300"
+                >
+                  Resend Link
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void refreshEmailVerificationStatus()}
+                  className="text-emerald-300 hover:text-emerald-200 font-medium"
+                >
+                  Refresh Status
+                </button>
+              </div>
             )}
           </div>
-          <p className="text-xs text-slate-400 leading-relaxed pt-2 border-t border-white/10">
-            Account sign-in and recovery are managed securely through your Google (Gmail) account.
-          </p>
+
+          <div className="pt-3 border-t border-white/10 space-y-2">
+            <label htmlFor="prof-new-password" className="block text-xs text-slate-400">
+              Update Password
+            </label>
+            <div className="flex gap-2">
+              <input
+                id="prof-new-password"
+                type="password"
+                minLength={6}
+                value={newPassword}
+                onChange={(e) => setNewPassword(e.target.value)}
+                placeholder="New password (6+ chars)"
+                className="flex-1 px-3 py-2 rounded-xl bg-[#07080D] border border-white/15 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-violet-500"
+              />
+              <button
+                type="button"
+                onClick={async () => {
+                  setPasswordStatus(null);
+                  if (newPassword.length < 6) {
+                    setPasswordStatus('Password must be at least 6 characters.');
+                    return;
+                  }
+                  try {
+                    await updateAccountPassword(newPassword);
+                    setNewPassword('');
+                    setPasswordStatus('Password updated.');
+                  } catch (err) {
+                    setPasswordStatus(err instanceof Error ? err.message : 'Unable to update password.');
+                  }
+                }}
+                className="px-3.5 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 text-xs font-semibold text-white whitespace-nowrap"
+              >
+                Update
+              </button>
+            </div>
+            {passwordStatus && <p className="text-[11px] text-slate-300">{passwordStatus}</p>}
+          </div>
         </div>
 
         <div className="rounded-2xl bg-[#0D101B] border border-white/10 p-6 space-y-4">

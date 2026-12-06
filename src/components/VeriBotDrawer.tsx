@@ -16,7 +16,7 @@ export function VeriBotDrawer() {
     {
       id: 'init',
       role: 'assistant',
-      text: 'Hello, I am VeriBot. Ask me about Veri-Fi challenge rules, Solana PDA escrow, the 2% App Fee on withdrawals, or how to organize dispute evidence. I never ask for private keys and cannot move funds or decide winners.',
+      text: 'Hello, I am VeriBot. Ask me about Veri-Fi prediction markets, PREDICT pm-AMM pricing on Solana Devnet, market resolution rules & disputes, or the P2P Challenge Arena. I never ask for private keys and cannot move funds or decide outcomes.',
     },
   ]);
 
@@ -105,7 +105,7 @@ export function VeriBotDrawer() {
 
       <div className="px-5 py-2.5 bg-amber-500/10 border-b border-amber-500/20 flex items-center gap-2 text-[11px] text-amber-200">
         <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
-        <span>VeriBot cannot access keys, move SOL, or authorize escrow payouts.</span>
+        <span>VeriBot cannot access keys, move SOL, or authorize outcomes.</span>
       </div>
 
       {veriBotContextChallenge && (
@@ -132,9 +132,9 @@ export function VeriBotDrawer() {
 
       <div className="px-5 pb-3 flex flex-wrap gap-1.5">
         {[
-          'Explain the 2% App Fee',
-          'How does Solana PDA escrow work?',
-          'How do disputes work?',
+          'Explain Gaussian pm-AMM pricing',
+          'How are markets resolved & disputed?',
+          'How does Challenge Arena escrow work?',
         ].map((prompt) => (
           <button
             key={prompt}

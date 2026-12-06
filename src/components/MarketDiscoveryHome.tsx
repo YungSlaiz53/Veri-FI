@@ -1,0 +1,412 @@
+import {
+  ArrowUpRight,
+  Compass,
+  ExternalLink,
+  Plus,
+  RefreshCw,
+  ShieldCheck,
+  Swords,
+  Wallet,
+} from 'lucide-react';
+import { useVeriFi } from '../lib/store';
+import {
+  formatMicroUnits,
+  formatPredictionCategory,
+  PREDICTION_CATEGORIES,
+} from '../utils/pmAmmMath';
+import { formatCategoryLabel, formatSol } from '../utils/escrowLogic';
+import { PM_AMM_PROGRAM_ID } from '../lib/pmAmm';
+import { getExplorerAddressUrl, shortenAddress } from '../lib/solana';
+
+export function MarketDiscoveryHome() {
+  const {
+    authMode,
+    currentUser,
+    markets,
+    marketTrades,
+    challenges,
+    wallet,
+    walletTokenBalances,
+    userPositions,
+    pmAmmMarketCount,
+    pmAmmSyncLoading,
+    pmAmmRpcError,
+    refreshOnChainMarkets,
+    openMarketDetail,
+    setActiveTab,
+  } = useVeriFi();
+
+  const openPositionsCount = Object.values(userPositions).filter(
+    (p) => p.yesRaw > 0 || p.noRaw > 0 || p.lpRaw > 0
+  ).length;
+
+  const featuredMarkets = markets.slice(0, 6);
+  const arenaPreview = challenges.filter((c) => c.status === 'Open' || c.status === 'Active').slice(0, 3);
+
+  return (
+    <div className="space-y-8">
+      {/* Header Row */}
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+        <div className="flex items-center gap-4">
+          <img
+            src={currentUser.avatarUrl}
+            alt={currentUser.displayName}
+            referrerPolicy="no-referrer"
+            className="w-12 h-12 rounded-2xl object-cover border border-white/15 shrink-0"
+          />
+          <div>
+            <h1 className="text-2xl font-bold text-white">
+              Welcome, {currentUser.nickname || currentUser.displayName}
+            </h1>
+            <p className="text-xs text-slate-400">
+              @{currentUser.username} · Solana Devnet PREDICT pm-AMM ·{' '}
+              {authMode === 'demo' ? 'Guest Workspace' : 'Live Firebase Session'}
+            </p>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2.5">
+          <button
+            type="button"
+            onClick={() => void refreshOnChainMarkets(true)}
+            disabled={pmAmmSyncLoading}
+            className="px-3.5 py-2.5 rounded-xl bg-[#0D101B] hover:bg-[#141A2E] border border-white/15 text-xs font-medium text-slate-200 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${pmAmmSyncLoading ? 'animate-spin' : ''}`} />
+            Sync Devnet
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('explore')}
+            className="px-4 py-2.5 rounded-xl bg-[#0D101B] hover:bg-[#141A2E] border border-white/15 text-xs font-semibold text-white inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+          >
+            <Compass className="w-4 h-4 text-sky-400" />
+            Explore Markets
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('create_market')}
+            className="px-4 py-2.5 rounded-xl bg-violet-600 hover:bg-violet-500 text-xs font-semibold text-white inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+          >
+            <Plus className="w-4 h-4" />
+            Create Market
+          </button>
+        </div>
+      </div>
+
+      {/* Primary Telemetry Strip (No Fake Balances) */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="rounded-2xl bg-[#0D101B] border border-white/10 p-5 space-y-1">
+          <p className="text-xs text-slate-400">Devnet Wallet (USDC / SOL)</p>
+          {currentUser.connectedSolanaPubkey ? (
+            <>
+              <p className="text-xl font-bold text-white font-mono-tabular">
+                {walletTokenBalances ? `${formatMicroUnits(walletTokenBalances.usdcRaw, 2)} USDC` : 'Loading...'}
+              </p>
+              <p className="text-xs text-slate-400 font-mono-tabular">
+                {walletTokenBalances
+                  ? `${formatSol(walletTokenBalances.solLamports, 3)} SOL · ${shortenAddress(currentUser.connectedSolanaPubkey)}`
+                  : shortenAddress(currentUser.connectedSolanaPubkey)}
+              </p>
+            </>
+          ) : (
+            <>
+              <p className="text-base font-semibold text-amber-300">Wallet Not Connected</p>
+              <button
+                type="button"
+                onClick={() => setActiveTab('wallet')}
+                className="text-xs text-sky-400 hover:text-sky-300 inline-flex items-center gap-1"
+              >
+                <Wallet className="w-3.5 h-3.5" />
+                Connect Phantom / Solflare
+              </button>
+            </>
+          )}
+        </div>
+
+        <div className="rounded-2xl bg-[#0D101B] border border-white/10 p-5 space-y-1">
+          <p className="text-xs text-slate-400">On-Chain pm-AMM Registry</p>
+          <p className="text-xl font-bold text-white font-mono-tabular">
+            {pmAmmMarketCount > 0 ? `${pmAmmMarketCount} Markets` : `${markets.length} Indexed`}
+          </p>
+          <a
+            href={getExplorerAddressUrl(PM_AMM_PROGRAM_ID)}
+            target="_blank"
+            rel="noreferrer"
+            className="text-xs text-sky-400 hover:text-sky-300 inline-flex items-center gap-1 font-mono-tabular"
+          >
+            {shortenAddress(PM_AMM_PROGRAM_ID, 6)}
+            <ExternalLink className="w-3 h-3" />
+          </a>
+        </div>
+
+        <div className="rounded-2xl bg-[#0D101B] border border-white/10 p-5 space-y-1">
+          <p className="text-xs text-slate-400">Your Market Positions</p>
+          <p className="text-xl font-bold text-emerald-300 font-mono-tabular">
+            {currentUser.connectedSolanaPubkey ? `${openPositionsCount} Open` : '—'}
+          </p>
+          <button
+            type="button"
+            onClick={() => setActiveTab('portfolio')}
+            className="text-xs text-slate-400 hover:text-white inline-flex items-center gap-1"
+          >
+            View Portfolio & Redemptions
+            <ArrowUpRight className="w-3 h-3" />
+          </button>
+        </div>
+
+        <div className="rounded-2xl bg-[#0D101B] border border-white/10 p-5 space-y-1">
+          <p className="text-xs text-slate-400">Challenge Arena (P2P Escrow)</p>
+          <p className="text-xl font-bold text-violet-300 font-mono-tabular">
+            {formatSol(wallet.availableLamports, 2)} SOL
+          </p>
+          <button
+            type="button"
+            onClick={() => setActiveTab('challenge_arena')}
+            className="text-xs text-slate-400 hover:text-white inline-flex items-center gap-1"
+          >
+            Open P2P Challenge Arena
+            <ArrowUpRight className="w-3 h-3" />
+          </button>
+        </div>
+      </div>
+
+      {pmAmmRpcError && (
+        <div className="rounded-xl bg-amber-500/10 border border-amber-500/30 px-4 py-3 text-xs text-amber-200 flex items-center justify-between gap-4">
+          <span>Solana Devnet RPC Notice: {pmAmmRpcError}</span>
+          <button
+            type="button"
+            onClick={() => void refreshOnChainMarkets(true)}
+            className="px-3 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-100 font-semibold shrink-0"
+          >
+            Retry Sync
+          </button>
+        </div>
+      )}
+
+      {/* Featured Live Devnet Prediction Markets */}
+      <section className="space-y-4">
+        <div className="flex items-center justify-between">
+          <div>
+            <h2 className="text-lg font-semibold text-white">Live Devnet Prediction Markets</h2>
+            <p className="text-xs text-slate-400">
+              Implied probabilities derived directly from live Gaussian pm-AMM reserve states on Solana Devnet.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setActiveTab('explore')}
+            className="text-xs font-medium text-sky-400 hover:text-sky-300 inline-flex items-center gap-1 whitespace-nowrap"
+          >
+            Browse All
+            <ArrowUpRight className="w-3.5 h-3.5" />
+          </button>
+        </div>
+
+        {pmAmmSyncLoading && markets.length === 0 ? (
+          <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-4">
+            {[1, 2, 3].map((idx) => (
+              <div
+                key={idx}
+                className="h-48 rounded-2xl bg-[#0D101B] border border-white/10 animate-pulse p-5"
+              />
+            ))}
+          </div>
+        ) : featuredMarkets.length === 0 ? (
+          <div className="rounded-2xl bg-[#0D101B] border border-white/10 p-8 text-center space-y-3">
+            <p className="text-sm text-slate-300">
+              No on-chain pm-AMM markets could be loaded from Solana Devnet right now.
+            </p>
+            <div className="flex items-center justify-center gap-3">
+              <button
+                type="button"
+                onClick={() => void refreshOnChainMarkets(true)}
+                className="px-4 py-2 rounded-xl bg-violet-600 text-xs font-semibold text-white"
+              >
+                Retry Devnet Sync
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('create_market')}
+                className="px-4 py-2 rounded-xl bg-[#121728] border border-white/15 text-xs font-semibold text-white"
+              >
+                Create Market
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-4">
+            {featuredMarkets.map((m) => {
+              const yesPct = Math.round(m.yesProbability * 100);
+              const noPct = 100 - yesPct;
+              return (
+                <div
+                  key={m.id}
+                  className="rounded-2xl bg-[#0D101B] border border-white/10 hover:border-violet-500/40 p-5 flex flex-col justify-between space-y-4 transition-colors"
+                >
+                  <div className="space-y-2">
+                    <p className="text-xs text-slate-400">
+                      #{m.onChainMarketId} · {formatPredictionCategory(m.category)} ·{' '}
+                      <span
+                        className={
+                          m.status === 'Resolved'
+                            ? 'text-emerald-300'
+                            : m.status === 'Disputed'
+                            ? 'text-amber-300'
+                            : 'text-sky-300'
+                        }
+                      >
+                        {m.status}
+                      </span>
+                    </p>
+                    <h3 className="text-base font-semibold text-white line-clamp-2">{m.title}</h3>
+                    <p className="text-xs text-slate-400">
+                      Closes {new Date(m.closingTime).toLocaleDateString()} · Pool{' '}
+                      <span className="font-mono-tabular text-slate-200">
+                        {formatMicroUnits(m.totalCollateralRaw, 2)} {m.collateralSymbol}
+                      </span>
+                    </p>
+                  </div>
+
+                  <div className="space-y-2.5">
+                    <div className="flex items-center justify-between text-xs font-mono-tabular">
+                      <span className="text-emerald-300 font-semibold">YES {yesPct}%</span>
+                      <span className="text-rose-300 font-semibold">NO {noPct}%</span>
+                    </div>
+                    <div className="h-2 rounded-full bg-rose-500/30 overflow-hidden">
+                      <div
+                        className="h-full bg-emerald-500 transition-all"
+                        style={{ width: `${yesPct}%` }}
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => openMarketDetail(m.id)}
+                      className="w-full py-2.5 px-4 rounded-xl bg-violet-600/20 hover:bg-violet-600/35 border border-violet-500/35 text-xs font-semibold text-violet-100 transition-colors"
+                    >
+                      {m.resolved ? 'Inspect Outcome & Redeem' : 'Trade YES / NO'}
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
+      {/* Categories Overview + Secondary Challenge Arena & Verified Trades */}
+      <div className="grid lg:grid-cols-12 gap-6">
+        <div className="lg:col-span-7 rounded-2xl bg-[#0D101B] border border-white/10 p-6 space-y-4">
+          <div className="flex items-center justify-between">
+            <h2 className="text-base font-semibold text-white">Market Categories</h2>
+            <button
+              type="button"
+              onClick={() => setActiveTab('explore')}
+              className="text-xs text-sky-400 hover:text-sky-300"
+            >
+              Filter in Explore
+            </button>
+          </div>
+
+          <div className="grid sm:grid-cols-2 gap-3">
+            {PREDICTION_CATEGORIES.map((cat) => {
+              const count = markets.filter((m) => m.category === cat.id).length;
+              return (
+                <button
+                  key={cat.id}
+                  type="button"
+                  onClick={() => setActiveTab('explore')}
+                  className="text-left p-3.5 rounded-xl bg-[#07080D] hover:bg-white/[0.03] border border-white/10 space-y-1 transition-colors"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-sm font-semibold text-white">{cat.name}</span>
+                    <span className="text-xs font-mono-tabular text-sky-300">{count} live</span>
+                  </div>
+                  <p className="text-xs text-slate-400 line-clamp-2">{cat.description}</p>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="lg:col-span-5 space-y-6">
+          <div className="rounded-2xl bg-[#0D101B] border border-white/10 p-5 space-y-3">
+            <div className="flex items-center justify-between">
+              <h2 className="text-base font-semibold text-white flex items-center gap-2">
+                <Swords className="w-4 h-4 text-violet-400" />
+                Challenge Arena (P2P Escrow)
+              </h2>
+              <button
+                type="button"
+                onClick={() => setActiveTab('challenge_arena')}
+                className="text-xs text-sky-400 hover:text-sky-300"
+              >
+                Open Arena
+              </button>
+            </div>
+            <div className="space-y-2.5">
+              {arenaPreview.map((ch) => (
+                <div
+                  key={ch.id}
+                  className="p-3 rounded-xl bg-[#07080D] border border-white/10 flex items-center justify-between gap-3"
+                >
+                  <div className="min-w-0">
+                    <p className="text-xs text-slate-400 truncate">
+                      {formatCategoryLabel(ch.category)} · @{ch.creatorUsername}
+                    </p>
+                    <p className="text-sm font-medium text-white truncate">{ch.title}</p>
+                  </div>
+                  <span className="text-xs font-mono-tabular text-violet-300 shrink-0">
+                    {formatSol(ch.stakeLamports, 2)} SOL
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div className="rounded-2xl bg-[#0D101B] border border-white/10 p-5 space-y-3">
+            <div className="flex items-center justify-between">
+              <h2 className="text-base font-semibold text-white flex items-center gap-2">
+                <ShieldCheck className="w-4 h-4 text-emerald-400" />
+                Verified On-Chain Trades
+              </h2>
+              <button
+                type="button"
+                onClick={() => setActiveTab('verification')}
+                className="text-xs text-sky-400 hover:text-sky-300"
+              >
+                Verification Hub
+              </button>
+            </div>
+            {marketTrades.length === 0 ? (
+              <p className="text-xs text-slate-400">
+                No session trades executed yet. Connect Phantom or Solflare on Solana Devnet inside any market to execute verified pm-AMM trades.
+              </p>
+            ) : (
+              <div className="space-y-2.5">
+                {marketTrades.slice(0, 4).map((t) => (
+                  <div key={t.id} className="flex items-center justify-between gap-2 text-xs">
+                    <div className="min-w-0">
+                      <p className="text-slate-200 font-medium truncate">{t.marketTitle}</p>
+                      <p className="text-slate-400">
+                        @{t.traderUsername} · {t.action.replace('_', ' ').toUpperCase()}
+                      </p>
+                    </div>
+                    <a
+                      href={t.explorerUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="text-sky-400 hover:text-sky-300 font-mono-tabular shrink-0"
+                    >
+                      {formatMicroUnits(t.collateralAmountRaw, 2)} USDC
+                    </a>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

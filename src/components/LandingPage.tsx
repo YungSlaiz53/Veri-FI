@@ -92,7 +92,7 @@ export function LandingPage() {
               onClick={openAuth}
               className="px-4 py-2 text-sm font-semibold text-white bg-violet-600 hover:bg-violet-500 rounded-xl transition-colors whitespace-nowrap shrink-0"
             >
-              Sign In with Gmail
+              Register / Sign In
             </button>
           </div>
         </div>
@@ -105,7 +105,7 @@ export function LandingPage() {
               <div className="flex items-center gap-2.5 text-xs sm:text-sm text-violet-100">
                 <Link2 className="w-4 h-4 text-violet-300 shrink-0" />
                 <span>
-                  You opened a shared challenge link (<span className="font-mono-tabular text-sky-300">{sharedChallengeId}</span>). Continue with Gmail to review and accept the challenge.
+                  You opened a shared challenge link (<span className="font-mono-tabular text-sky-300">{sharedChallengeId}</span>). Register or sign in with your Gmail and password to review and accept the challenge.
                 </span>
               </div>
               <button
@@ -113,7 +113,7 @@ export function LandingPage() {
                 onClick={openAuth}
                 className="px-4 py-1.5 rounded-xl bg-violet-600 hover:bg-violet-500 text-xs font-semibold text-white whitespace-nowrap self-start sm:self-auto"
               >
-                Continue with Gmail
+                Register / Sign In
               </button>
             </div>
           </div>
@@ -124,14 +124,11 @@ export function LandingPage() {
           <div className="grid lg:grid-cols-12 gap-10 items-stretch">
             <div className="lg:col-span-6 flex flex-col justify-center space-y-6">
               <p className="text-xs font-medium tracking-wide text-sky-400">
-                Bet. Chat. Win. · Solana Devnet · Anchor PDA Escrow
+                Social Prediction Markets · Solana Devnet
               </p>
               <h1 className="text-4xl sm:text-5xl lg:text-6xl font-bold text-white leading-[1.08] text-balance">
-                Social challenges backed by verifiable Solana escrow.
+                Trade real event probabilities on Solana.
               </h1>
-              <p className="text-base sm:text-lg text-slate-300 leading-relaxed max-w-xl">
-                Discover friends, create peer-to-peer bets across Sports, Location Checkpoints, Truth or Dare, Movie Predictions, and Custom challenges, share challenge links, chat privately in real time, and settle winnings through Rust & Anchor smart-contract escrow.
-              </p>
 
               <div className="flex flex-wrap items-center gap-3 pt-2">
                 <button
@@ -139,7 +136,7 @@ export function LandingPage() {
                   onClick={openAuth}
                   className="px-6 py-3 rounded-xl bg-violet-600 hover:bg-violet-500 text-white font-semibold text-sm transition-colors inline-flex items-center gap-2 whitespace-nowrap"
                 >
-                  Continue with Gmail
+                  Register
                   <ArrowRight className="w-4 h-4" />
                 </button>
               </div>
@@ -149,39 +146,19 @@ export function LandingPage() {
               <div className="h-full min-h-[280px] rounded-2xl overflow-hidden border border-white/10 bg-[#0D101B] relative">
                 <img
                   src="/src/assets/images/hero_verifi_arena_1795017982464.jpg"
-                  alt="Veri-Fi cryptographic challenge arena"
+                  alt="Veri-Fi Solana prediction markets and challenge arena"
                   referrerPolicy="no-referrer"
                   className="w-full h-full object-cover"
                 />
                 <div className="absolute inset-0 bg-gradient-to-t from-[#07080D]/85 via-[#07080D]/20 to-transparent flex items-end p-6">
                   <div className="space-y-1">
-                    <p className="text-xs text-sky-300 font-medium">Solana Devnet Escrow Architecture</p>
+                    <p className="text-xs text-sky-300 font-medium">Transparent On-Chain Resolution</p>
                     <p className="text-sm text-slate-200 max-w-md">
-                      Stakes lock in Program Derived Addresses (PDAs) and release only upon authorized outcome resolution.
+                      Every market executes directly on Solana Devnet with disclosed resolution rules, evidence sources, and immutable outcome locks.
                     </p>
                   </div>
                 </div>
               </div>
-            </div>
-          </div>
-
-          {/* 4-column summary strip below hero */}
-          <div className="mt-12 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 border-t border-white/10 pt-8">
-            <div>
-              <p className="text-xs text-slate-400">Escrow Engine</p>
-              <p className="text-lg font-semibold text-white mt-1">Rust + Anchor PDAs</p>
-            </div>
-            <div>
-              <p className="text-xs text-slate-400">Primary Test Network</p>
-              <p className="text-lg font-semibold text-white mt-1">Solana Devnet</p>
-            </div>
-            <div>
-              <p className="text-xs text-slate-400">Supported External Wallets</p>
-              <p className="text-lg font-semibold text-white mt-1">Phantom & Solflare</p>
-            </div>
-            <div>
-              <p className="text-xs text-slate-400">Withdrawal Fee Transparency</p>
-              <p className="text-lg font-semibold text-white mt-1 tabular-nums">App Fee: 2.00%</p>
             </div>
           </div>
         </section>
@@ -192,27 +169,27 @@ export function LandingPage() {
             <div className="max-w-2xl space-y-2">
               <h2 className="text-3xl font-bold text-white">How Veri-Fi Works</h2>
               <p className="text-sm sm:text-base text-slate-300">
-                Every peer-to-peer challenge follows an auditable four-stage escrow lifecycle.
+                Real on-chain prediction markets paired with social discussion and verifiable resolution rules.
               </p>
             </div>
 
             <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-6">
               {[
                 {
-                  step: '01. Create & Lock',
-                  body: 'Pick a category or Other custom rules, define expiration, and lock your initial SOL stake inside a challenge PDA.',
+                  step: '01. Discover or Launch',
+                  body: 'Browse live Devnet markets across Sports, Crypto, Tech, Entertainment, Politics, and Community, or deploy your own pool with USDC liquidity.',
                 },
                 {
-                  step: '02. Share & Match',
-                  body: 'Send your shareable challenge link so an opponent can open the app, review the rules, and match the stake.',
+                  step: '02. Buy or Sell YES/NO',
+                  body: 'Review expected shares, pool fees, and probability impact calculated from the Gaussian pm-AMM invariant before signing with Phantom or Solflare.',
                 },
                 {
-                  step: '03. Compete & Chat',
-                  body: 'Follow challengers, chat in private 1-to-1 threads, share timestamps or location proof, and organize evidence with VeriBot.',
+                  step: '03. Verify & Dispute',
+                  body: 'Every market discloses its closing timestamp, objective rules, evidence source, and authority wallet. Submit evidence-backed disputes openly.',
                 },
                 {
-                  step: '04. Settle & Payout',
-                  body: 'Authorized resolution triggers the smart contract to release the pooled funds to the verified winner.',
+                  step: '04. Redeem Winnings',
+                  body: 'Once resolved on-chain by the disclosed authority, winning shares redeem 1:1 for collateral directly to your connected Solana wallet.',
                 },
               ].map((item) => (
                 <div key={item.step} className="rounded-2xl bg-[#07080D] border border-white/10 p-6 space-y-3">
@@ -224,14 +201,14 @@ export function LandingPage() {
           </div>
         </section>
 
-        {/* Challenge Categories */}
+        {/* Prediction Market & Challenge Categories */}
         <section id="categories" className="border-t border-white/10 py-20">
           <div className="max-w-7xl mx-auto px-6 space-y-10">
             <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
               <div className="space-y-2 max-w-2xl">
-                <h2 className="text-3xl font-bold text-white">Challenge Categories</h2>
+                <h2 className="text-3xl font-bold text-white">Markets &amp; Challenge Arena</h2>
                 <p className="text-sm sm:text-base text-slate-300">
-                  Five active challenge categories including Custom (Other), plus upcoming gated modules clearly marked Coming Soon.
+                  Trade six prediction-market categories on Solana Devnet or create custom 1-on-1 challenges in the Challenge Arena.
                 </p>
               </div>
               <button
@@ -239,7 +216,7 @@ export function LandingPage() {
                 onClick={openAuth}
                 className="text-sm font-medium text-sky-400 hover:text-sky-300 whitespace-nowrap"
               >
-                Continue with Gmail →
+                Register / Sign In →
               </button>
             </div>
 
@@ -301,22 +278,22 @@ export function LandingPage() {
           </div>
         </section>
 
-        {/* Secure Solana Escrow & Two-Wallet System */}
+        {/* Secure Solana pm-AMM & Two-Wallet System */}
         <section id="escrow" className="border-t border-white/10 bg-[#0D101B]/60 py-20">
           <div className="max-w-7xl mx-auto px-6 grid lg:grid-cols-2 gap-8">
             <div className="rounded-2xl bg-[#07080D] border border-white/10 p-8 space-y-4">
               <div className="flex items-center gap-2.5 text-violet-400">
                 <Shield className="w-5 h-5" />
-                <span className="text-xs font-semibold tracking-wide">Smart-Contract Escrow</span>
+                <span className="text-xs font-semibold tracking-wide">On-Chain Outcome Integrity</span>
               </div>
-              <h2 className="text-2xl font-bold text-white">Solana PDA Vault Protection</h2>
+              <h2 className="text-2xl font-bold text-white">PREDICT pm-AMM &amp; Dispute Transparency</h2>
               <p className="text-sm text-slate-300 leading-relaxed">
-                Veri-Fi runs on Solana using Rust and the Anchor Framework. When a challenge is created and accepted, stakes are locked in deterministic Program Derived Addresses (PDAs). Administrators cannot arbitrarily withdraw locked user funds, and VeriBot AI never authorizes payouts.
+                Prediction markets execute against PREDICT&apos;s Solana Devnet pm-AMM program using SPL and Token-2022 collateral vaults. Administrators cannot silently override market outcomes, and all disputes and resolutions are logged transparently.
               </p>
               <div className="pt-2 text-xs text-slate-400 space-y-1.5">
-                <p>· Checked integer lamport arithmetic & duplicate-settlement protection</p>
+                <p>· Gaussian pm-AMM invariant with optional dynamic liquidity decay</p>
                 <p>· Verifiable transaction signatures on Solana Explorer (Devnet)</p>
-                <p>· Dispute lock holds funds until authorized resolution</p>
+                <p>· Full audit trail for evidence sources, disputes, and settlements</p>
               </div>
             </div>
 
@@ -325,14 +302,14 @@ export function LandingPage() {
                 <Wallet className="w-5 h-5" />
                 <span className="text-xs font-semibold tracking-wide">Two-Wallet Architecture</span>
               </div>
-              <h2 className="text-2xl font-bold text-white">App Wallet + Private Wallet</h2>
+              <h2 className="text-2xl font-bold text-white">Self-Custody + App Wallet</h2>
               <p className="text-sm text-slate-300 leading-relaxed">
-                Veri-Fi separates your in-app ledger balance from your external self-custody wallet. Connect Phantom or Solflare via signed Ed25519 verification, deposit verified Devnet SOL into your App Wallet, transfer to friends, and withdraw anytime with a transparent <strong className="text-white">App Fee: 2%</strong>.
+                Trade prediction markets directly from your connected Phantom or Solflare Devnet wallet using Circle USDC, while Veri-Fi&apos;s App Wallet powers the P2P Challenge Arena with a transparent <strong className="text-white">App Fee: 2%</strong> on withdrawals.
               </p>
               <div className="pt-2 text-xs text-slate-400 space-y-1.5">
-                <p>· Veri-Fi App Wallet: Available, Locked, Pending & Auditable Ledger</p>
-                <p>· Private Wallet: Phantom & Solflare (never asks for seed phrases)</p>
-                <p>· Example withdrawal of 1.00 SOL: 0.02 SOL App Fee · 0.98 SOL Net Received</p>
+                <p>· Private Wallet: Phantom &amp; Solflare (SOL, USDC, USDG, YES/NO shares)</p>
+                <p>· Veri-Fi App Wallet: Available, Locked, Pending &amp; Auditable Ledger</p>
+                <p>· Never asks for seed phrases or private keys</p>
               </div>
             </div>
           </div>
@@ -343,7 +320,7 @@ export function LandingPage() {
           <div className="max-w-4xl mx-auto px-6 text-center space-y-5">
             <h2 className="text-3xl font-bold text-white">About Veri-Fi</h2>
             <p className="text-base text-slate-300 leading-relaxed">
-              Veri-Fi brings social interaction, private real-time chat, AI guidance from VeriBot, and Solana-powered smart-contract escrow together in one coherent platform. All initial blockchain workflows run on Solana Devnet with full transaction transparency on Solana Explorer.
+              Veri-Fi unites social prediction markets powered by PREDICT&apos;s Solana pm-AMM, transparent verification &amp; dispute governance, private real-time chat, AI guidance from VeriBot, and P2P Challenge Arena escrow in one cohesive Devnet platform.
             </p>
             <div className="flex flex-wrap items-center justify-center gap-4 pt-2">
               <a

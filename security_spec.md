@@ -8,6 +8,8 @@
 5. **Challenge Integrity**: `creatorId`, `stakeLamports`, and `createdAt` are immutable once created. Rules cannot be altered after `opponentId` joins. Terminal statuses (`Completed`, `Won`, `Lost`, `Cancelled`, `Refunded`) are locked against non-admin mutations.
 6. **Private Chat Isolation**: Only `participantA` or `participantB` of `/conversations/{conversationId}` can read or write inside `/conversations/{conversationId}/messages/{messageId}`.
 7. **Temporal & Path Integrity**: All IDs match `^[a-zA-Z0-9_\-]+$` (`<= 128` chars), strings have strict `.size()` bounds, and timestamps match `request.time`.
+8. **Immutable Market Outcomes & No Hidden Admin Overrides**: Once `/prediction_markets/{marketId}` has `resolved == true`, neither creators nor administrators may change `winningOutcome`, `resolved`, `resolvedTxSignature`, `resolutionRules`, or `evidenceSource`. Administrators cannot alter market outcomes via Firestore; resolution requires the disclosed `authorityPubkey` signing `resolve_market` on Solana Devnet with public audit logging in `/market_audit_logs/{logId}`.
+9. **Append-Only Trades, Comments & Market Audit Logs**: `/market_trades`, `/market_comments`, and `/market_audit_logs` are strictly immutable after creation (`update, delete: if false`).
 
 ## 2. The "Dirty Dozen" Adversarial Payloads
 1. **Shadow Admin Escalation**: `users/attacker` write with `{ ..., isAdmin: true }` -> `PERMISSION_DENIED` (blocked by `hasOnly`).
@@ -22,3 +24,6 @@
 10. **Payload Exhaustion**: Write challenge title > 140 chars or bio > 280 chars -> `PERMISSION_DENIED`.
 11. **Ledger Tampering**: User updates existing `/wallet_ledger/{id}` entry to change `netLamports` -> `PERMISSION_DENIED`.
 12. **Self-Referral Fraud**: User creates referral with `referrerUid == request.auth.uid && referredUid == request.auth.uid` -> `PERMISSION_DENIED`.
+13. **Hidden Admin Outcome Flip**: Admin attempts to update `winningOutcome` on a resolved `/prediction_markets/{id}` -> `PERMISSION_DENIED`.
+14. **Unauthorized Market Resolution**: Non-creator user attempts to set `resolved: true` on `/prediction_markets/{id}` -> `PERMISSION_DENIED`.
+15. **Fake Trade Replay**: User writes `/market_trades/{id}` with short/empty `txSignature` or mismatched `traderUid` -> `PERMISSION_DENIED`.

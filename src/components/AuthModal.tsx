@@ -1,6 +1,13 @@
-import { useState } from 'react';
-import { X } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { Eye, EyeOff, X } from 'lucide-react';
 import { useVeriFi } from '../lib/store';
+import {
+  LOCATION_OPTIONS,
+  normalizeReferralCode,
+  validateAuthLoginInput,
+  validateAuthRegistrationInput,
+  validateGmailAddress,
+} from '../utils/authConfig';
 
 interface AuthModalProps {
   initialMode?: 'signin' | 'register' | 'reset';
@@ -8,33 +15,107 @@ interface AuthModalProps {
   onClose: () => void;
 }
 
-export function AuthModal({ isOpen, onClose }: AuthModalProps) {
-  const { signInWithGoogle } = useVeriFi();
+export function AuthModal({ initialMode = 'register', isOpen, onClose }: AuthModalProps) {
+  const { registerWithEmail, loginWithEmail, requestPasswordReset } = useVeriFi();
+  const [mode, setMode] = useState<'register' | 'signin' | 'reset'>(initialMode);
+  const [name, setName] = useState('');
+  const [nickname, setNickname] = useState('');
+  const [gmail, setGmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [referralCode, setReferralCode] = useState('');
+  const [location, setLocation] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [infoMsg, setInfoMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    setErrorMsg(null);
+    setInfoMsg(null);
+    if (typeof window !== 'undefined') {
+      const refParam = new URLSearchParams(window.location.search).get('ref');
+      if (refParam && !referralCode) {
+        setReferralCode(normalizeReferralCode(refParam));
+      }
+    }
+  }, [isOpen, referralCode]);
 
   if (!isOpen) return null;
 
-  const handleGoogle = async () => {
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
     setErrorMsg(null);
+    setInfoMsg(null);
+
+    if (mode === 'register') {
+      const check = validateAuthRegistrationInput({
+        name,
+        nickname,
+        gmail,
+        password,
+        referralCode,
+        location,
+      });
+      if (!check.ok) {
+        setErrorMsg(check.error);
+        return;
+      }
+
+      setSubmitting(true);
+      try {
+        await registerWithEmail(check.value);
+        onClose();
+      } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : 'Registration failed.');
+      } finally {
+        setSubmitting(false);
+      }
+      return;
+    }
+
+    if (mode === 'reset') {
+      const gmailCheck = validateGmailAddress(gmail);
+      if (!gmailCheck.ok) {
+        setErrorMsg(gmailCheck.error);
+        return;
+      }
+      setSubmitting(true);
+      try {
+        await requestPasswordReset(gmailCheck.gmail);
+        setInfoMsg(`Password reset link sent to ${gmailCheck.gmail}.`);
+      } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : 'Unable to send reset email.');
+      } finally {
+        setSubmitting(false);
+      }
+      return;
+    }
+
+    const loginCheck = validateAuthLoginInput(gmail, password);
+    if (!loginCheck.ok) {
+      setErrorMsg(loginCheck.error);
+      return;
+    }
+
     setSubmitting(true);
     try {
-      await signInWithGoogle();
+      await loginWithEmail(loginCheck.gmail, loginCheck.password);
       onClose();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Gmail Sign-In failed.');
+      setErrorMsg(err instanceof Error ? err.message : 'Sign in failed.');
     } finally {
       setSubmitting(false);
     }
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+    <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
       <div
         role="dialog"
         aria-modal="true"
         aria-labelledby="auth-modal-heading"
-        className="w-full max-w-md bg-[#0D101B] border border-white/15 rounded-2xl shadow-2xl overflow-hidden"
+        className="w-full max-w-md bg-[#0D101B] border border-white/15 rounded-2xl shadow-2xl overflow-hidden my-4"
       >
         <div className="flex items-center justify-between px-6 py-4 border-b border-white/10">
           <div className="flex items-center gap-2.5">
@@ -44,7 +125,11 @@ export function AuthModal({ isOpen, onClose }: AuthModalProps) {
               className="w-7 h-7 rounded-lg object-cover"
             />
             <h2 id="auth-modal-heading" className="text-lg font-semibold text-white">
-              Continue to Veri-Fi
+              {mode === 'register'
+                ? 'Register for Veri-Fi'
+                : mode === 'reset'
+                ? 'Reset Password'
+                : 'Sign In to Veri-Fi'}
             </h2>
           </div>
           <button
@@ -57,44 +142,279 @@ export function AuthModal({ isOpen, onClose }: AuthModalProps) {
           </button>
         </div>
 
-        <div className="p-6 space-y-5">
+        <form onSubmit={handleSubmit} className="p-6 space-y-4">
+          {mode !== 'reset' && (
+            <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-[#07080D] border border-white/10">
+              <button
+                type="button"
+                onClick={() => {
+                  setMode('register');
+                  setErrorMsg(null);
+                  setInfoMsg(null);
+                }}
+                className={`py-2 rounded-lg text-xs font-semibold transition-colors ${
+                  mode === 'register'
+                    ? 'bg-violet-600 text-white'
+                    : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                Register
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMode('signin');
+                  setErrorMsg(null);
+                  setInfoMsg(null);
+                }}
+                className={`py-2 rounded-lg text-xs font-semibold transition-colors ${
+                  mode === 'signin'
+                    ? 'bg-violet-600 text-white'
+                    : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                Sign In
+              </button>
+            </div>
+          )}
+
           {errorMsg && (
             <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-200 leading-relaxed">
               {errorMsg}
             </div>
           )}
 
+          {infoMsg && (
+            <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-200 leading-relaxed">
+              {infoMsg}
+            </div>
+          )}
+
+          {mode === 'register' && (
+            <div className="space-y-3.5">
+              <div>
+                <label htmlFor="auth-name" className="block text-xs font-medium text-slate-300 mb-1">
+                  1. Name
+                </label>
+                <input
+                  id="auth-name"
+                  type="text"
+                  maxLength={64}
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  placeholder="Enter your full name"
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-[#07080D] border border-white/15 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-violet-500"
+                />
+              </div>
+
+              <div>
+                <label htmlFor="auth-nickname" className="block text-xs font-medium text-slate-300 mb-1">
+                  2. Nickname
+                </label>
+                <input
+                  id="auth-nickname"
+                  type="text"
+                  maxLength={32}
+                  value={nickname}
+                  onChange={(e) => setNickname(e.target.value)}
+                  placeholder="Choose a display nickname"
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-[#07080D] border border-white/15 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-violet-500"
+                />
+              </div>
+
+              <div>
+                <label htmlFor="auth-gmail" className="block text-xs font-medium text-slate-300 mb-1">
+                  3. Gmail
+                </label>
+                <input
+                  id="auth-gmail"
+                  type="email"
+                  autoComplete="email"
+                  maxLength={254}
+                  value={gmail}
+                  onChange={(e) => setGmail(e.target.value)}
+                  placeholder="you@gmail.com"
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-[#07080D] border border-white/15 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-violet-500"
+                />
+              </div>
+
+              <div>
+                <label htmlFor="auth-password" className="block text-xs font-medium text-slate-300 mb-1">
+                  4. Password
+                </label>
+                <div className="relative">
+                  <input
+                    id="auth-password"
+                    type={showPassword ? 'text' : 'password'}
+                    autoComplete="new-password"
+                    maxLength={128}
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="At least 6 characters"
+                    className="w-full pl-3.5 pr-10 py-2.5 rounded-xl bg-[#07080D] border border-white/15 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-violet-500"
+                  />
+                  <button
+                    type="button"
+                    aria-label={showPassword ? 'Hide password' : 'Show password'}
+                    onClick={() => setShowPassword((prev) => !prev)}
+                    className="absolute right-3 top-2.5 text-slate-400 hover:text-white"
+                  >
+                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <label htmlFor="auth-ref-code" className="block text-xs font-medium text-slate-300 mb-1">
+                  5. Referral Code <span className="text-slate-500">(optional)</span>
+                </label>
+                <input
+                  id="auth-ref-code"
+                  type="text"
+                  maxLength={24}
+                  value={referralCode}
+                  onChange={(e) => setReferralCode(e.target.value.toUpperCase())}
+                  placeholder="e.g. VERI-MAYA99"
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-[#07080D] border border-white/15 text-sm text-white font-mono-tabular placeholder:text-slate-500 focus:outline-none focus:border-violet-500"
+                />
+              </div>
+
+              <div>
+                <label htmlFor="auth-location" className="block text-xs font-medium text-slate-300 mb-1">
+                  6. Location
+                </label>
+                <select
+                  id="auth-location"
+                  value={location}
+                  onChange={(e) => setLocation(e.target.value)}
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-[#07080D] border border-white/15 text-sm text-white focus:outline-none focus:border-violet-500"
+                >
+                  <option value="">Select your location...</option>
+                  {LOCATION_OPTIONS.map((loc) => (
+                    <option key={loc.code} value={loc.code}>
+                      {loc.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+          )}
+
+          {mode === 'signin' && (
+            <div className="space-y-3.5">
+              <div>
+                <label htmlFor="auth-signin-gmail" className="block text-xs font-medium text-slate-300 mb-1">
+                  Gmail
+                </label>
+                <input
+                  id="auth-signin-gmail"
+                  type="email"
+                  autoComplete="email"
+                  maxLength={254}
+                  value={gmail}
+                  onChange={(e) => setGmail(e.target.value)}
+                  placeholder="you@gmail.com"
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-[#07080D] border border-white/15 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-violet-500"
+                />
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label htmlFor="auth-signin-password" className="block text-xs font-medium text-slate-300">
+                    Password
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMode('reset');
+                      setErrorMsg(null);
+                      setInfoMsg(null);
+                    }}
+                    className="text-xs text-sky-400 hover:text-sky-300"
+                  >
+                    Forgot password?
+                  </button>
+                </div>
+                <div className="relative">
+                  <input
+                    id="auth-signin-password"
+                    type={showPassword ? 'text' : 'password'}
+                    autoComplete="current-password"
+                    maxLength={128}
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="Enter your password"
+                    className="w-full pl-3.5 pr-10 py-2.5 rounded-xl bg-[#07080D] border border-white/15 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-violet-500"
+                  />
+                  <button
+                    type="button"
+                    aria-label={showPassword ? 'Hide password' : 'Show password'}
+                    onClick={() => setShowPassword((prev) => !prev)}
+                    className="absolute right-3 top-2.5 text-slate-400 hover:text-white"
+                  >
+                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {mode === 'reset' && (
+            <div className="space-y-3.5">
+              <div>
+                <label htmlFor="auth-reset-gmail" className="block text-xs font-medium text-slate-300 mb-1">
+                  Gmail
+                </label>
+                <input
+                  id="auth-reset-gmail"
+                  type="email"
+                  autoComplete="email"
+                  maxLength={254}
+                  value={gmail}
+                  onChange={(e) => setGmail(e.target.value)}
+                  placeholder="you@gmail.com"
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-[#07080D] border border-white/15 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-violet-500"
+                />
+              </div>
+            </div>
+          )}
+
           <button
-            type="button"
+            type="submit"
             disabled={submitting}
-            onClick={handleGoogle}
-            className="w-full py-3 px-4 rounded-xl bg-white text-slate-950 font-semibold text-sm hover:bg-slate-200 transition-colors flex items-center justify-center gap-2.5 disabled:opacity-60"
+            className="w-full py-3 px-4 rounded-xl bg-violet-600 hover:bg-violet-500 text-white font-semibold text-sm transition-colors flex items-center justify-center gap-2 disabled:opacity-60"
           >
-            <svg viewBox="0 0 24 24" className="w-4 h-4 shrink-0" aria-hidden="true">
-              <path
-                fill="#4285F4"
-                d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17z"
-              />
-              <path
-                fill="#34A853"
-                d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.37 24 12 24z"
-              />
-              <path
-                fill="#FBBC05"
-                d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14z"
-              />
-              <path
-                fill="#EA4335"
-                d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.37 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96z"
-              />
-            </svg>
-            {submitting ? 'Connecting Gmail...' : 'Continue with Gmail'}
+            {submitting
+              ? mode === 'register'
+                ? 'Creating Account...'
+                : mode === 'reset'
+                ? 'Sending Reset Link...'
+                : 'Signing In...'
+              : mode === 'register'
+              ? 'Register'
+              : mode === 'reset'
+              ? 'Send Reset Email'
+              : 'Sign In'}
           </button>
 
+          {mode === 'reset' && (
+            <button
+              type="button"
+              onClick={() => {
+                setMode('signin');
+                setErrorMsg(null);
+                setInfoMsg(null);
+              }}
+              className="w-full text-center text-xs text-slate-400 hover:text-white"
+            >
+              Back to Sign In
+            </button>
+          )}
+
           <p className="text-[11px] text-slate-400 leading-relaxed text-center">
-            By continuing with Gmail, you confirm you are 18+ years old, eligible in your jurisdiction, and accept the Veri-Fi Terms and Responsible Use rules.
+            By registering or signing in, you confirm you are 18+ years old, eligible in your selected location, and accept the Veri-Fi Terms and Responsible Use rules.
           </p>
-        </div>
+        </form>
       </div>
     </div>
   );

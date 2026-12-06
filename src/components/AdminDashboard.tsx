@@ -2,12 +2,16 @@ import React, { useState } from 'react';
 import { Lock, Search, ShieldCheck } from 'lucide-react';
 import { useVeriFi } from '../lib/store';
 import { formatSol } from '../utils/escrowLogic';
+import { formatMicroUnits, formatPredictionCategory } from '../utils/pmAmmMath';
+import { shortenAddress } from '../lib/solana';
 
 export function AdminDashboard() {
   const {
     currentUser,
     users,
     challenges,
+    markets,
+    marketDisputes,
     ledger,
     categories,
     sportsFixtures,
@@ -20,13 +24,16 @@ export function AdminDashboard() {
     adminAddSportsFixture,
     adminAddMoviePrediction,
     adminSettleMoviePrediction,
+    reviewMarketDispute,
+    openMarketDetail,
   } = useVeriFi();
 
-  const [section, setSection] = useState<'overview' | 'users' | 'content' | 'financials' | 'audit'>(
-    'overview'
-  );
+  const [section, setSection] = useState<
+    'overview' | 'markets' | 'users' | 'content' | 'financials' | 'audit'
+  >('overview');
   const [userSearch, setUserSearch] = useState('');
   const [feeInputBps, setFeeInputBps] = useState(String(appFeeBps));
+  const [disputeReviewNotes, setDisputeReviewNotes] = useState<Record<string, string>>({});
 
   // Content creation states
   const [league, setLeague] = useState('Premier League');
@@ -96,12 +103,12 @@ export function AdminDashboard() {
             Admin Governance Console
           </h1>
           <p className="text-xs text-slate-400 mt-1">
-            Platform operations, content publishing, 2% App Fee governance, and immutable audit logs. Admins cannot arbitrarily withdraw locked user escrow.
+            Platform operations, prediction-market dispute review, 2% App Fee governance, and immutable audit logs. Admins cannot silently edit resolved market outcomes or withdraw locked user escrow.
           </p>
         </div>
 
         <div className="flex flex-wrap gap-1.5 border-b border-white/10 pb-3">
-          {(['overview', 'users', 'content', 'financials', 'audit'] as const).map((tab) => (
+          {(['overview', 'markets', 'users', 'content', 'financials', 'audit'] as const).map((tab) => (
             <button
               key={tab}
               type="button"
@@ -112,11 +119,138 @@ export function AdminDashboard() {
                   : 'bg-[#0D101B] border border-white/10 text-slate-300 hover:text-white'
               }`}
             >
-              {tab}
+              {tab === 'markets' ? `Prediction Markets (${markets.length})` : tab}
             </button>
           ))}
         </div>
       </div>
+
+      {section === 'markets' && (
+        <div className="space-y-6">
+          <div className="rounded-2xl bg-emerald-500/10 border border-emerald-500/30 p-5 flex items-start gap-3 text-xs text-emerald-200">
+            <Lock className="w-4 h-4 shrink-0 mt-0.5 text-emerald-300" />
+            <div>
+              <p className="font-semibold text-white">Outcome Integrity Guardrail Active</p>
+              <p className="mt-1 text-slate-300 leading-relaxed">
+                On-chain PREDICT pm-AMM outcomes can only be settled by the disclosed{' '}
+                <span className="font-mono-tabular text-white">authorityPubkey</span> via Solana{' '}
+                <span className="font-mono-tabular text-white">resolve_market</span>. Firestore security rules block any update that modifies a finalized outcome. Use this panel solely for transparent dispute triage.
+              </p>
+            </div>
+          </div>
+
+          {/* Dispute Review Queue */}
+          <div className="rounded-2xl bg-[#0D101B] border border-white/10 p-6 space-y-4">
+            <h2 className="text-base font-semibold text-white">
+              Prediction Market Disputes ({marketDisputes.length})
+            </h2>
+            {marketDisputes.length === 0 ? (
+              <p className="text-xs text-slate-400">No active market disputes filed.</p>
+            ) : (
+              <div className="space-y-4">
+                {marketDisputes.map((d) => (
+                  <div
+                    key={d.id}
+                    className="rounded-xl bg-[#07080D] border border-white/10 p-4 space-y-3 text-xs"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-semibold text-amber-300">
+                        Market #{d.onChainMarketId} · {d.status}
+                      </span>
+                      <span className="text-slate-400">Filed by @{d.challengerUsername}</span>
+                    </div>
+                    <p className="text-sm font-medium text-white">{d.marketTitle}</p>
+                    <p className="text-slate-300">{d.reason}</p>
+                    <p className="text-sky-400 break-all">Evidence: {d.evidenceUrl}</p>
+
+                    <div className="flex flex-col sm:flex-row gap-2 pt-2 border-t border-white/10">
+                      <input
+                        type="text"
+                        value={disputeReviewNotes[d.id] || ''}
+                        onChange={(e) =>
+                          setDisputeReviewNotes((prev) => ({ ...prev, [d.id]: e.target.value }))
+                        }
+                        placeholder="Public review note (logged to immutable audit trail)..."
+                        className="flex-1 px-3 py-2 rounded-lg bg-[#0D101B] border border-white/15 text-xs text-white"
+                      />
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {(['Under Review', 'Upheld', 'Dismissed'] as const).map((statusChoice) => (
+                          <button
+                            key={statusChoice}
+                            type="button"
+                            onClick={() =>
+                              void reviewMarketDispute(
+                                d.id,
+                                statusChoice,
+                                disputeReviewNotes[d.id] || `Marked ${statusChoice} by governance reviewer.`
+                              )
+                            }
+                            className="px-2.5 py-2 rounded-lg bg-violet-600/20 hover:bg-violet-600/35 border border-violet-500/35 text-xs font-medium text-violet-100 whitespace-nowrap"
+                          >
+                            {statusChoice}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Live On-Chain Markets Registry Read-Only Table */}
+          <div className="rounded-2xl bg-[#0D101B] border border-white/10 overflow-hidden">
+            <div className="px-6 py-4 border-b border-white/10 flex items-center justify-between">
+              <h2 className="text-base font-semibold text-white">On-Chain Market Registry Oversight</h2>
+              <span className="text-xs text-slate-400">Read-Only · Authority Controlled</span>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="border-b border-white/10 text-slate-400">
+                  <tr>
+                    <th className="py-3 px-6 font-medium">Market</th>
+                    <th className="py-3 px-4 font-medium">Category</th>
+                    <th className="py-3 px-4 font-medium">Disclosed Authority</th>
+                    <th className="py-3 px-4 font-medium text-right">Collateral</th>
+                    <th className="py-3 px-4 font-medium">Status / Outcome</th>
+                    <th className="py-3 px-6 font-medium text-right">Inspect</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-white/10">
+                  {markets.slice(0, 15).map((m) => (
+                    <tr key={m.id} className="hover:bg-white/[0.02]">
+                      <td className="py-3 px-6 text-white font-medium max-w-xs truncate">
+                        #{m.onChainMarketId} · {m.title}
+                      </td>
+                      <td className="py-3 px-4 text-slate-300">
+                        {formatPredictionCategory(m.category)}
+                      </td>
+                      <td className="py-3 px-4 font-mono-tabular text-slate-400">
+                        {shortenAddress(m.authorityPubkey, 6)}
+                      </td>
+                      <td className="py-3 px-4 text-right font-mono-tabular text-slate-200">
+                        {formatMicroUnits(m.totalCollateralRaw, 2)} {m.collateralSymbol}
+                      </td>
+                      <td className="py-3 px-4 text-sky-300">
+                        {m.resolved ? `Resolved (${m.winningOutcome ? 'YES' : 'NO'})` : m.status}
+                      </td>
+                      <td className="py-3 px-6 text-right">
+                        <button
+                          type="button"
+                          onClick={() => openMarketDetail(m.id)}
+                          className="px-3 py-1 rounded-lg bg-[#07080D] border border-white/15 text-slate-200 hover:text-white"
+                        >
+                          Open
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
 
       {section === 'overview' && (
         <div className="space-y-6">

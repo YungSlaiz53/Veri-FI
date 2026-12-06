@@ -49,6 +49,13 @@ export type LedgerStatus = 'pending' | 'confirmed' | 'failed' | 'expired';
 export type NavTab =
   | 'home'
   | 'explore'
+  | 'create_market'
+  | 'market_detail'
+  | 'portfolio'
+  | 'community'
+  | 'leaderboard'
+  | 'verification'
+  | 'challenge_arena'
   | 'categories'
   | 'my_bets'
   | 'social'
@@ -59,6 +66,156 @@ export type NavTab =
   | 'about'
   | 'settings'
   | 'admin';
+
+export type PredictionCategoryId =
+  | 'sports'
+  | 'crypto'
+  | 'technology'
+  | 'entertainment'
+  | 'politics'
+  | 'community';
+
+export type MarketStatus =
+  | 'Open'
+  | 'Closed'
+  | 'Disputed'
+  | 'Resolved'
+  | 'Cancelled';
+
+export type ResolverRole =
+  | 'market_creator_authority'
+  | 'designated_oracle_verifier'
+  | 'community_dispute_panel';
+
+export interface PredictionMarket {
+  id: string; // e.g., pm_263 or firestore doc ID
+  onChainMarketId: number; // u64 registry ID on EvWE8LGzzyZRDASKLnLBy9qZRuL8iaJYiPf2mRZh75yV
+  marketPda: string;
+  poolPda?: string;
+  yesMint: string;
+  noMint: string;
+  lpMint?: string;
+  collateralMint: string; // Circle Devnet USDC or USDG
+  collateralSymbol: 'USDC' | 'USDG' | 'SPL';
+  collateralDecimals: number;
+  authorityPubkey: string;
+  creatorUid?: string;
+  creatorUsername?: string;
+  title: string;
+  description: string;
+  category: PredictionCategoryId;
+  closingTime: string; // ISO timestamp matching on-chain resolution_time
+  resolutionTimeUnix: number;
+  resolutionRules: string;
+  evidenceSource: string;
+  resolverRole: ResolverRole;
+  resolverDisclosure: string;
+  disputeWindowHours: number;
+  status: MarketStatus;
+  resolved: boolean;
+  winningOutcome: boolean | null; // true = YES, false = NO, null = unresolved
+  hasPool: boolean;
+  isDynamic: boolean;
+  feeBps: number;
+  yesReserveRaw: number;
+  noReserveRaw: number;
+  totalCollateralRaw: number;
+  liquidityParamRaw: string; // u128 string
+  initialLiquidityRaw: string; // u128 string
+  creationTimeUnix: number;
+  yesProbability: number; // 0..1 computed from pm-AMM Gaussian invariant
+  noProbability: number; // 1 - yesProbability
+  resolvedEvidenceUrl?: string;
+  resolvedNotes?: string;
+  resolvedTxSignature?: string;
+  createdAt: string;
+  updatedAt: string;
+  onChainSynced: boolean;
+}
+
+export interface MarketPosition {
+  marketId: string;
+  marketPda: string;
+  marketTitle: string;
+  collateralSymbol: 'USDC' | 'USDG' | 'SPL';
+  collateralDecimals: number;
+  yesSharesRaw: number;
+  noSharesRaw: number;
+  lpTokensRaw: number;
+  yesProbability: number;
+  resolved: boolean;
+  winningOutcome: boolean | null;
+  redeemableRaw: number;
+}
+
+export interface MarketTradeRecord {
+  id: string;
+  marketId: string;
+  onChainMarketId: number;
+  marketTitle: string;
+  traderUid: string;
+  traderUsername: string;
+  walletPubkey: string;
+  action: 'buy_yes' | 'buy_no' | 'sell_yes' | 'sell_no' | 'redeem' | 'create_market' | 'resolve';
+  collateralAmountRaw: number;
+  sharesAmountRaw: number;
+  feeAmountRaw: number;
+  impliedProbabilityAfter: number;
+  txSignature: string;
+  explorerUrl: string;
+  status: 'confirmed';
+  createdAt: string;
+}
+
+export interface MarketComment {
+  id: string;
+  marketId: string;
+  authorUid: string;
+  authorUsername: string;
+  authorNickname?: string;
+  authorAvatarUrl: string;
+  sideStance?: 'YES' | 'NO' | 'NEUTRAL';
+  body: string;
+  createdAt: string;
+}
+
+export interface MarketDispute {
+  id: string;
+  marketId: string;
+  onChainMarketId: number;
+  marketTitle: string;
+  challengerUid: string;
+  challengerUsername: string;
+  reason: string;
+  evidenceUrl: string;
+  status: 'Open' | 'Under Review' | 'Upheld' | 'Dismissed';
+  resolutionNote?: string;
+  reviewedBy?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface MarketAuditEntry {
+  id: string;
+  marketId: string;
+  onChainMarketId: number;
+  actorUid: string;
+  actorLabel: string;
+  actorRole: string;
+  action: 'MARKET_CREATED' | 'EVIDENCE_ATTACHED' | 'DISPUTE_FILED' | 'DISPUTE_REVIEWED' | 'MARKET_RESOLVED_ONCHAIN';
+  details: string;
+  txSignature?: string;
+  createdAt: string;
+}
+
+export interface WalletTokenBalances {
+  solLamports: number;
+  usdcRaw: number;
+  usdgRaw: number;
+  usdcAtaExists: boolean;
+  usdgAtaExists: boolean;
+  lastFetchedAt: string;
+}
 
 export interface UserProfile {
   uid: string;

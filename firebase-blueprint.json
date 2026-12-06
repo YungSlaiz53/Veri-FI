@@ -205,6 +205,118 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["appFeeBps", "maxAppFeeBps", "treasuryAddress", "solanaCluster", "updatedAt"]
+    },
+    "PredictionMarket": {
+      "title": "PredictionMarket",
+      "description": "Metadata, resolution rules, evidence source, and disclosed authority for a PREDICT pm-AMM market on Solana Devnet.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "onChainMarketId": { "type": "integer" },
+        "marketPda": { "type": "string", "minLength": 32, "maxLength": 64 },
+        "poolPda": { "type": "string", "maxLength": 64 },
+        "yesMint": { "type": "string", "minLength": 32, "maxLength": 64 },
+        "noMint": { "type": "string", "minLength": 32, "maxLength": 64 },
+        "collateralMint": { "type": "string", "minLength": 32, "maxLength": 64 },
+        "authorityPubkey": { "type": "string", "minLength": 32, "maxLength": 64 },
+        "creatorUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "creatorUsername": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "title": { "type": "string", "minLength": 6, "maxLength": 128 },
+        "description": { "type": "string", "minLength": 10, "maxLength": 1500 },
+        "category": { "type": "string", "enum": ["sports", "crypto", "technology", "entertainment", "politics", "community"] },
+        "closingTime": { "type": "string", "format": "date-time" },
+        "resolutionRules": { "type": "string", "minLength": 10, "maxLength": 1500 },
+        "evidenceSource": { "type": "string", "minLength": 5, "maxLength": 300 },
+        "resolverRole": { "type": "string", "enum": ["market_creator_authority", "designated_oracle_verifier", "community_dispute_panel"] },
+        "resolverDisclosure": { "type": "string", "minLength": 10, "maxLength": 400 },
+        "disputeWindowHours": { "type": "integer" },
+        "status": { "type": "string", "enum": ["Open", "Closed", "Disputed", "Resolved", "Cancelled"] },
+        "resolved": { "type": "boolean" },
+        "winningOutcome": { "type": "boolean" },
+        "resolvedEvidenceUrl": { "type": "string", "maxLength": 512 },
+        "resolvedNotes": { "type": "string", "maxLength": 1000 },
+        "resolvedTxSignature": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "onChainMarketId", "marketPda", "yesMint", "noMint", "collateralMint", "authorityPubkey", "creatorUid", "title", "description", "category", "closingTime", "resolutionRules", "evidenceSource", "resolverRole", "resolverDisclosure", "disputeWindowHours", "status", "resolved", "createdAt", "updatedAt"]
+    },
+    "MarketTrade": {
+      "title": "MarketTrade",
+      "description": "Immutable record of verified on-chain pm-AMM YES/NO trades and redemptions.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "marketId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "onChainMarketId": { "type": "integer" },
+        "marketTitle": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "traderUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "traderUsername": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "walletPubkey": { "type": "string", "minLength": 32, "maxLength": 64 },
+        "action": { "type": "string", "enum": ["buy_yes", "buy_no", "sell_yes", "sell_no", "redeem", "create_market", "resolve"] },
+        "collateralAmountRaw": { "type": "integer" },
+        "sharesAmountRaw": { "type": "integer" },
+        "feeAmountRaw": { "type": "integer" },
+        "impliedProbabilityAfter": { "type": "number" },
+        "txSignature": { "type": "string", "minLength": 40, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "marketId", "onChainMarketId", "marketTitle", "traderUid", "traderUsername", "walletPubkey", "action", "collateralAmountRaw", "sharesAmountRaw", "feeAmountRaw", "impliedProbabilityAfter", "txSignature", "createdAt"]
+    },
+    "MarketComment": {
+      "title": "MarketComment",
+      "description": "Community commentary attached to a prediction market.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "marketId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorUsername": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "authorNickname": { "type": "string", "maxLength": 32 },
+        "sideStance": { "type": "string", "enum": ["YES", "NO", "NEUTRAL"] },
+        "body": { "type": "string", "minLength": 2, "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "marketId", "authorUid", "authorUsername", "body", "createdAt"]
+    },
+    "MarketDispute": {
+      "title": "MarketDispute",
+      "description": "Evidence-backed dispute filing on a prediction market outcome or resolution rule.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "marketId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "onChainMarketId": { "type": "integer" },
+        "marketTitle": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "challengerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "challengerUsername": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "reason": { "type": "string", "minLength": 10, "maxLength": 1200 },
+        "evidenceUrl": { "type": "string", "minLength": 8, "maxLength": 512 },
+        "status": { "type": "string", "enum": ["Open", "Under Review", "Upheld", "Dismissed"] },
+        "resolutionNote": { "type": "string", "maxLength": 1000 },
+        "reviewedBy": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "marketId", "onChainMarketId", "marketTitle", "challengerUid", "challengerUsername", "reason", "evidenceUrl", "status", "createdAt", "updatedAt"]
+    },
+    "MarketAuditLog": {
+      "title": "MarketAuditLog",
+      "description": "Publicly readable, append-only verification and resolution audit trail.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "marketId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "onChainMarketId": { "type": "integer" },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorLabel": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "actorRole": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "action": { "type": "string", "enum": ["MARKET_CREATED", "EVIDENCE_ATTACHED", "DISPUTE_FILED", "DISPUTE_REVIEWED", "MARKET_RESOLVED_ONCHAIN"] },
+        "details": { "type": "string", "minLength": 3, "maxLength": 1200 },
+        "txSignature": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "marketId", "onChainMarketId", "actorUid", "actorLabel", "actorRole", "action", "details", "createdAt"]
     }
   },
   "firestore": {
@@ -231,6 +343,26 @@
     "/challenges/{challengeId}/evidence/{evidenceId}": {
       "schema": { "$ref": "#/entities/ChallengeEvidence" },
       "description": "Evidence and dispute submissions attached to a challenge."
+    },
+    "/prediction_markets/{marketId}": {
+      "schema": { "$ref": "#/entities/PredictionMarket" },
+      "description": "Metadata, resolution rules, and disclosed resolver authority for PREDICT pm-AMM markets."
+    },
+    "/market_trades/{tradeId}": {
+      "schema": { "$ref": "#/entities/MarketTrade" },
+      "description": "Immutable verified on-chain pm-AMM YES/NO trades and redemptions."
+    },
+    "/market_comments/{commentId}": {
+      "schema": { "$ref": "#/entities/MarketComment" },
+      "description": "Community commentary on prediction markets."
+    },
+    "/market_disputes/{disputeId}": {
+      "schema": { "$ref": "#/entities/MarketDispute" },
+      "description": "Dispute filings and review outcomes for prediction markets."
+    },
+    "/market_audit_logs/{logId}": {
+      "schema": { "$ref": "#/entities/MarketAuditLog" },
+      "description": "Append-only public verification audit trail preventing hidden outcome edits."
     },
     "/conversations/{conversationId}": {
       "schema": { "$ref": "#/entities/Conversation" },

@@ -30,3 +30,11 @@ test('firestore.rules isolates PII inside /users/{userId}/private and restricts 
   assert.match(rulesContent, /allow list: if false;/);
   assert.match(rulesContent, /match \/wallet_accounts\/\{userId\}/);
 });
+
+test('firestore.rules locks resolved prediction markets against hidden admin edits and enforces append-only audit logs', () => {
+  assert.match(rulesContent, /match \/prediction_markets\/\{marketId\}/);
+  assert.match(rulesContent, /existing\(\)\.resolved == false/);
+  assert.match(rulesContent, /match \/market_audit_logs\/\{logId\}/);
+  assert.match(rulesContent, /match \/market_trades\/\{tradeId\}/);
+  assert.match(rulesContent, /match \/market_disputes\/\{disputeId\}/);
+});

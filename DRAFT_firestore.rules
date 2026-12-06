@@ -42,16 +42,18 @@ service cloud.firestore {
     // --- Validation Blueprints ---
     function isValidUserPublic(data, userId) {
       return data.keys().hasAll(['uid', 'username', 'displayName', 'showStats', 'completedChallenges', 'wins', 'losses', 'referralCode', 'status', 'joinedAt', 'updatedAt'])
-        && data.keys().hasOnly(['uid', 'username', 'displayName', 'bio', 'avatarUrl', 'showStats', 'completedChallenges', 'wins', 'losses', 'referralCode', 'status', 'isOnline', 'joinedAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'username', 'displayName', 'nickname', 'bio', 'avatarUrl', 'showStats', 'completedChallenges', 'wins', 'losses', 'followingIds', 'referralCode', 'status', 'isOnline', 'joinedAt', 'updatedAt'])
         && data.uid == userId
         && data.username is string && data.username.size() >= 3 && data.username.size() <= 32
         && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 64
+        && (!('nickname' in data) || (data.nickname is string && data.nickname.size() <= 32))
         && (!('bio' in data) || (data.bio is string && data.bio.size() <= 280))
         && (!('avatarUrl' in data) || (data.avatarUrl is string && data.avatarUrl.size() <= 512))
         && data.showStats is bool
         && data.completedChallenges is int && data.completedChallenges >= 0
         && data.wins is int && data.wins >= 0
         && data.losses is int && data.losses >= 0
+        && (!('followingIds' in data) || (data.followingIds is list && data.followingIds.size() <= 500))
         && data.referralCode is string && data.referralCode.size() >= 4 && data.referralCode.size() <= 24
         && data.status in ['active', 'suspended', 'deletion_requested']
         && (!('isOnline' in data) || data.isOnline is bool)
@@ -110,7 +112,7 @@ service cloud.firestore {
         && data.creatorUsername is string && data.creatorUsername.size() >= 1 && data.creatorUsername.size() <= 32
         && (!('opponentId' in data) || (data.opponentId is string && data.opponentId.size() <= 128))
         && (!('opponentUsername' in data) || (data.opponentUsername is string && data.opponentUsername.size() <= 32))
-        && data.category in ['sports', 'location', 'truth_or_dare', 'movie_predictions']
+        && data.category in ['sports', 'location', 'truth_or_dare', 'movie_predictions', 'other']
         && data.title is string && data.title.size() >= 3 && data.title.size() <= 140
         && data.description is string && data.description.size() >= 5 && data.description.size() <= 1200
         && data.challengeType is string && data.challengeType.size() >= 2 && data.challengeType.size() <= 64
@@ -127,11 +129,12 @@ service cloud.firestore {
     }
 
     function isValidEvidence(data, evidenceId, challengeId) {
-      return data.keys().hasAll(['id', 'challengeId', 'submitterId', 'summary', 'isDispute', 'createdAt'])
-        && data.keys().hasOnly(['id', 'challengeId', 'submitterId', 'summary', 'mediaUrl', 'locationLat', 'locationLng', 'isDispute', 'createdAt'])
+      return data.keys().hasAll(['id', 'challengeId', 'submitterId', 'counterpartyId', 'summary', 'isDispute', 'createdAt'])
+        && data.keys().hasOnly(['id', 'challengeId', 'submitterId', 'counterpartyId', 'summary', 'mediaUrl', 'locationLat', 'locationLng', 'isDispute', 'createdAt'])
         && data.id == evidenceId
         && data.challengeId == challengeId
         && isValidId(data.submitterId)
+        && isValidId(data.counterpartyId)
         && data.summary is string && data.summary.size() >= 3 && data.summary.size() <= 1000
         && (!('mediaUrl' in data) || (data.mediaUrl is string && data.mediaUrl.size() <= 512))
         && (!('locationLat' in data) || data.locationLat is number)
@@ -152,11 +155,13 @@ service cloud.firestore {
     }
 
     function isValidMessage(data, messageId, conversationId) {
-      return data.keys().hasAll(['id', 'conversationId', 'senderId', 'kind', 'body', 'createdAt'])
-        && data.keys().hasOnly(['id', 'conversationId', 'senderId', 'kind', 'body', 'mediaUrl', 'challengeId', 'readBy', 'reported', 'createdAt'])
+      return data.keys().hasAll(['id', 'conversationId', 'senderId', 'recipientId', 'kind', 'body', 'createdAt'])
+        && data.keys().hasOnly(['id', 'conversationId', 'senderId', 'recipientId', 'kind', 'body', 'mediaUrl', 'challengeId', 'readBy', 'reported', 'createdAt'])
         && data.id == messageId
         && data.conversationId == conversationId
         && isValidId(data.senderId)
+        && isValidId(data.recipientId)
+        && data.senderId != data.recipientId
         && data.kind in ['text', 'image', 'voice', 'challenge_invite', 'challenge_status', 'evidence']
         && data.body is string && data.body.size() >= 1 && data.body.size() <= 2000
         && (!('mediaUrl' in data) || (data.mediaUrl is string && data.mediaUrl.size() <= 512))
@@ -166,9 +171,151 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    function isValidNotification(data, notifId) {
+      return data.keys().hasAll(['id', 'uid', 'title', 'body', 'read', 'createdAt'])
+        && data.keys().hasOnly(['id', 'uid', 'title', 'body', 'read', 'linkTab', 'createdAt'])
+        && data.id == notifId
+        && isValidId(data.uid)
+        && data.title is string && data.title.size() <= 120
+        && data.body is string && data.body.size() <= 400
+        && data.read is bool
+        && (!('linkTab' in data) || (data.linkTab is string && data.linkTab.size() <= 40))
+        && data.createdAt is timestamp;
+    }
+
+    function isValidRedemption(data, redemptionId) {
+      return data.keys().hasAll(['id', 'uid', 'rewardTitle', 'pointsCost', 'status', 'createdAt'])
+        && data.keys().hasOnly(['id', 'uid', 'rewardTitle', 'pointsCost', 'status', 'createdAt'])
+        && data.id == redemptionId
+        && isValidId(data.uid)
+        && data.rewardTitle is string && data.rewardTitle.size() <= 120
+        && data.pointsCost is int && data.pointsCost > 0
+        && data.status in ['pending', 'fulfilled', 'rejected']
+        && data.createdAt is timestamp;
+    }
+
+    function isValidPredictionMarket(data, marketId) {
+      return data.keys().hasAll([
+          'id', 'onChainMarketId', 'marketPda', 'yesMint', 'noMint', 'collateralMint',
+          'authorityPubkey', 'creatorUid', 'title', 'description', 'category',
+          'closingTime', 'resolutionRules', 'evidenceSource', 'resolverRole',
+          'resolverDisclosure', 'disputeWindowHours', 'status', 'resolved',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'onChainMarketId', 'marketPda', 'poolPda', 'yesMint', 'noMint',
+          'collateralMint', 'authorityPubkey', 'creatorUid', 'creatorUsername',
+          'title', 'description', 'category', 'closingTime', 'resolutionRules',
+          'evidenceSource', 'resolverRole', 'resolverDisclosure', 'disputeWindowHours',
+          'status', 'resolved', 'winningOutcome', 'resolvedEvidenceUrl',
+          'resolvedNotes', 'resolvedTxSignature', 'createdAt', 'updatedAt'
+        ])
+        && data.id == marketId
+        && data.onChainMarketId is int && data.onChainMarketId > 0
+        && data.marketPda is string && data.marketPda.size() >= 32 && data.marketPda.size() <= 64
+        && (!('poolPda' in data) || (data.poolPda is string && data.poolPda.size() <= 64))
+        && data.yesMint is string && data.yesMint.size() >= 32 && data.yesMint.size() <= 64
+        && data.noMint is string && data.noMint.size() >= 32 && data.noMint.size() <= 64
+        && data.collateralMint is string && data.collateralMint.size() >= 32 && data.collateralMint.size() <= 64
+        && data.authorityPubkey is string && data.authorityPubkey.size() >= 32 && data.authorityPubkey.size() <= 64
+        && isValidId(data.creatorUid)
+        && (!('creatorUsername' in data) || (data.creatorUsername is string && data.creatorUsername.size() <= 32))
+        && data.title is string && data.title.size() >= 6 && data.title.size() <= 128
+        && data.description is string && data.description.size() >= 10 && data.description.size() <= 1500
+        && data.category in ['sports', 'crypto', 'technology', 'entertainment', 'politics', 'community']
+        && data.closingTime is timestamp
+        && data.resolutionRules is string && data.resolutionRules.size() >= 10 && data.resolutionRules.size() <= 1500
+        && data.evidenceSource is string && data.evidenceSource.size() >= 5 && data.evidenceSource.size() <= 300
+        && data.resolverRole in ['market_creator_authority', 'designated_oracle_verifier', 'community_dispute_panel']
+        && data.resolverDisclosure is string && data.resolverDisclosure.size() >= 10 && data.resolverDisclosure.size() <= 400
+        && data.disputeWindowHours is int && data.disputeWindowHours >= 1 && data.disputeWindowHours <= 168
+        && data.status in ['Open', 'Closed', 'Disputed', 'Resolved', 'Cancelled']
+        && data.resolved is bool
+        && (!('winningOutcome' in data) || data.winningOutcome is bool)
+        && (!('resolvedEvidenceUrl' in data) || (data.resolvedEvidenceUrl is string && data.resolvedEvidenceUrl.size() <= 512))
+        && (!('resolvedNotes' in data) || (data.resolvedNotes is string && data.resolvedNotes.size() <= 1000))
+        && (!('resolvedTxSignature' in data) || (data.resolvedTxSignature is string && data.resolvedTxSignature.size() <= 128))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMarketTrade(data, tradeId) {
+      return data.keys().hasAll([
+          'id', 'marketId', 'onChainMarketId', 'marketTitle', 'traderUid',
+          'traderUsername', 'walletPubkey', 'action', 'collateralAmountRaw',
+          'sharesAmountRaw', 'feeAmountRaw', 'impliedProbabilityAfter',
+          'txSignature', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'marketId', 'onChainMarketId', 'marketTitle', 'traderUid',
+          'traderUsername', 'walletPubkey', 'action', 'collateralAmountRaw',
+          'sharesAmountRaw', 'feeAmountRaw', 'impliedProbabilityAfter',
+          'txSignature', 'createdAt'
+        ])
+        && data.id == tradeId
+        && isValidId(data.marketId)
+        && data.onChainMarketId is int && data.onChainMarketId > 0
+        && data.marketTitle is string && data.marketTitle.size() >= 1 && data.marketTitle.size() <= 128
+        && isValidId(data.traderUid)
+        && data.traderUsername is string && data.traderUsername.size() >= 1 && data.traderUsername.size() <= 32
+        && data.walletPubkey is string && data.walletPubkey.size() >= 32 && data.walletPubkey.size() <= 64
+        && data.action in ['buy_yes', 'buy_no', 'sell_yes', 'sell_no', 'redeem', 'create_market', 'resolve']
+        && data.collateralAmountRaw is int && data.collateralAmountRaw >= 0
+        && data.sharesAmountRaw is int && data.sharesAmountRaw >= 0
+        && data.feeAmountRaw is int && data.feeAmountRaw >= 0
+        && data.impliedProbabilityAfter is number && data.impliedProbabilityAfter >= 0 && data.impliedProbabilityAfter <= 1
+        && data.txSignature is string && data.txSignature.size() >= 40 && data.txSignature.size() <= 128
+        && data.createdAt is timestamp;
+    }
+
+    function isValidMarketComment(data, commentId) {
+      return data.keys().hasAll(['id', 'marketId', 'authorUid', 'authorUsername', 'body', 'createdAt'])
+        && data.keys().hasOnly(['id', 'marketId', 'authorUid', 'authorUsername', 'authorNickname', 'sideStance', 'body', 'createdAt'])
+        && data.id == commentId
+        && isValidId(data.marketId)
+        && isValidId(data.authorUid)
+        && data.authorUsername is string && data.authorUsername.size() >= 1 && data.authorUsername.size() <= 32
+        && (!('authorNickname' in data) || (data.authorNickname is string && data.authorNickname.size() <= 32))
+        && (!('sideStance' in data) || data.sideStance in ['YES', 'NO', 'NEUTRAL'])
+        && data.body is string && data.body.size() >= 2 && data.body.size() <= 1000
+        && data.createdAt is timestamp;
+    }
+
+    function isValidMarketDispute(data, disputeId) {
+      return data.keys().hasAll(['id', 'marketId', 'onChainMarketId', 'marketTitle', 'challengerUid', 'challengerUsername', 'reason', 'evidenceUrl', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'marketId', 'onChainMarketId', 'marketTitle', 'challengerUid', 'challengerUsername', 'reason', 'evidenceUrl', 'status', 'resolutionNote', 'reviewedBy', 'createdAt', 'updatedAt'])
+        && data.id == disputeId
+        && isValidId(data.marketId)
+        && data.onChainMarketId is int && data.onChainMarketId > 0
+        && data.marketTitle is string && data.marketTitle.size() >= 1 && data.marketTitle.size() <= 128
+        && isValidId(data.challengerUid)
+        && data.challengerUsername is string && data.challengerUsername.size() >= 1 && data.challengerUsername.size() <= 32
+        && data.reason is string && data.reason.size() >= 10 && data.reason.size() <= 1200
+        && data.evidenceUrl is string && data.evidenceUrl.size() >= 8 && data.evidenceUrl.size() <= 512
+        && data.status in ['Open', 'Under Review', 'Upheld', 'Dismissed']
+        && (!('resolutionNote' in data) || (data.resolutionNote is string && data.resolutionNote.size() <= 1000))
+        && (!('reviewedBy' in data) || (data.reviewedBy is string && data.reviewedBy.size() <= 64))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMarketAuditEntry(data, logId) {
+      return data.keys().hasAll(['id', 'marketId', 'onChainMarketId', 'actorUid', 'actorLabel', 'actorRole', 'action', 'details', 'createdAt'])
+        && data.keys().hasOnly(['id', 'marketId', 'onChainMarketId', 'actorUid', 'actorLabel', 'actorRole', 'action', 'details', 'txSignature', 'createdAt'])
+        && data.id == logId
+        && isValidId(data.marketId)
+        && data.onChainMarketId is int && data.onChainMarketId > 0
+        && isValidId(data.actorUid)
+        && data.actorLabel is string && data.actorLabel.size() >= 1 && data.actorLabel.size() <= 64
+        && data.actorRole is string && data.actorRole.size() >= 1 && data.actorRole.size() <= 64
+        && data.action in ['MARKET_CREATED', 'EVIDENCE_ATTACHED', 'DISPUTE_FILED', 'DISPUTE_REVIEWED', 'MARKET_RESOLVED_ONCHAIN']
+        && data.details is string && data.details.size() >= 3 && data.details.size() <= 1200
+        && (!('txSignature' in data) || (data.txSignature is string && data.txSignature.size() <= 128))
+        && data.createdAt is timestamp;
+    }
+
     // --- Collection Rules ---
 
-    // Public User Profiles (no PII)
     match /users/{userId} {
       allow get: if isValidId(userId) && isSignedIn();
       allow list: if isSignedIn() && resource.data.status == 'active';
@@ -187,12 +334,11 @@ service cloud.firestore {
         && (
           isAdmin() ||
           (isOwner(userId) && isVerifiedUser()
-            && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'bio', 'avatarUrl', 'showStats', 'isOnline', 'status', 'updatedAt'])
+            && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'nickname', 'bio', 'avatarUrl', 'showStats', 'followingIds', 'isOnline', 'status', 'updatedAt'])
             && incoming().status in ['active', 'deletion_requested'])
         );
       allow delete: if false;
 
-      // Isolated PII & Security Settings
       match /private/{docId} {
         allow get: if isValidId(userId) && isValidId(docId) && (isOwner(userId) || isAdmin());
         allow list: if false;
@@ -207,7 +353,6 @@ service cloud.firestore {
       }
     }
 
-    // App Wallet Accounts (strictly owner-readable; updates strictly bounded)
     match /wallet_accounts/{userId} {
       allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
       allow list: if isAdmin();
@@ -224,9 +369,8 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // Immutable Financial Ledger
     match /wallet_ledger/{entryId} {
-      allow get: if isValidId(entryId) && (isSignedIn() && (existing().uid == request.auth.uid || isAdmin()));
+      allow get: if isValidId(entryId) && isSignedIn() && (existing().uid == request.auth.uid || isAdmin());
       allow list: if isSignedIn() && (resource.data.uid == request.auth.uid || isAdmin());
       allow create: if isValidId(entryId) && isVerifiedUser()
         && isValidWalletLedger(incoming(), entryId)
@@ -239,10 +383,9 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // Challenges (Casino & Poker strictly blocked)
     match /challenges/{challengeId} {
       allow get: if isValidId(challengeId) && isSignedIn();
-      allow list: if isSignedIn() && resource.data.category in ['sports', 'location', 'truth_or_dare', 'movie_predictions'];
+      allow list: if isSignedIn() && resource.data.category in ['sports', 'location', 'truth_or_dare', 'movie_predictions', 'other'];
       allow create: if isValidId(challengeId) && isVerifiedUser()
         && isValidChallenge(incoming(), challengeId)
         && incoming().creatorId == request.auth.uid
@@ -259,21 +402,18 @@ service cloud.firestore {
           isAdmin() ||
           (
             !(existing().status in ['Completed', 'Won', 'Lost', 'Cancelled', 'Refunded']) && (
-              // Action: Accept open challenge
               (isVerifiedUser()
                 && existing().status in ['Open', 'Awaiting Acceptance']
                 && existing().creatorId != request.auth.uid
                 && incoming().opponentId == request.auth.uid
                 && incoming().status == 'Active'
                 && incoming().diff(existing()).affectedKeys().hasOnly(['opponentId', 'opponentUsername', 'status', 'escrowPda', 'escrowTxSignature', 'updatedAt'])) ||
-              // Action: Creator cancels open challenge before anyone joins
               (isVerifiedUser()
                 && existing().creatorId == request.auth.uid
                 && existing().status in ['Open', 'Awaiting Acceptance']
                 && !('opponentId' in existing())
                 && incoming().status == 'Cancelled'
                 && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
-              // Action: Participant submits evidence or raises dispute
               (isVerifiedUser()
                 && (existing().creatorId == request.auth.uid || existing().opponentId == request.auth.uid)
                 && existing().status in ['Active', 'Awaiting Evidence', 'Under Review']
@@ -291,7 +431,11 @@ service cloud.firestore {
             get(/databases/$(database)/documents/challenges/$(challengeId)).data.creatorId == request.auth.uid ||
             get(/databases/$(database)/documents/challenges/$(challengeId)).data.opponentId == request.auth.uid
           );
-        allow list: if isSignedIn() && (resource.data.submitterId == request.auth.uid || isAdmin());
+        allow list: if isSignedIn() && (
+          resource.data.submitterId == request.auth.uid ||
+          resource.data.counterpartyId == request.auth.uid ||
+          isAdmin()
+        );
         allow create: if isValidId(challengeId) && isValidId(evidenceId) && isVerifiedUser()
           && isValidEvidence(incoming(), evidenceId, challengeId)
           && incoming().submitterId == request.auth.uid
@@ -305,7 +449,6 @@ service cloud.firestore {
       }
     }
 
-    // Private 1-to-1 Conversations & Messages
     match /conversations/{conversationId} {
       allow get: if isValidId(conversationId) && isSignedIn()
         && (existing().participantA == request.auth.uid || existing().participantB == request.auth.uid);
@@ -331,7 +474,9 @@ service cloud.firestore {
             get(/databases/$(database)/documents/conversations/$(conversationId)).data.participantB == request.auth.uid
           );
         allow list: if isSignedIn() && (
-          resource.data.senderId == request.auth.uid || isAdmin()
+          resource.data.senderId == request.auth.uid ||
+          resource.data.recipientId == request.auth.uid ||
+          isAdmin()
         );
         allow create: if isValidId(conversationId) && isValidId(messageId) && isVerifiedUser()
           && isValidMessage(incoming(), messageId, conversationId)
@@ -351,13 +496,29 @@ service cloud.firestore {
           && incoming().id == existing().id
           && incoming().conversationId == existing().conversationId
           && incoming().senderId == existing().senderId
+          && incoming().recipientId == existing().recipientId
           && incoming().createdAt == existing().createdAt
           && incoming().diff(existing()).affectedKeys().hasOnly(['readBy', 'reported']);
         allow delete: if false;
       }
     }
 
-    // Categories, Admin Content, & Platform Config
+    match /notifications/{notifId} {
+      allow get: if isValidId(notifId) && isSignedIn() && existing().uid == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.uid == request.auth.uid;
+      allow create: if isValidId(notifId) && isVerifiedUser()
+        && isValidNotification(incoming(), notifId)
+        && incoming().uid == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update: if isValidId(notifId) && isVerifiedUser()
+        && isValidNotification(incoming(), notifId)
+        && existing().uid == request.auth.uid
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['read']);
+      allow delete: if false;
+    }
+
     match /categories/{categoryId} {
       allow get, list: if isSignedIn();
       allow create, update: if isAdmin();
@@ -396,6 +557,18 @@ service cloud.firestore {
       allow delete: if false;
     }
 
+    match /redemptions/{redemptionId} {
+      allow get: if isValidId(redemptionId) && isSignedIn() && (existing().uid == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (resource.data.uid == request.auth.uid || isAdmin());
+      allow create: if isValidId(redemptionId) && isVerifiedUser()
+        && isValidRedemption(incoming(), redemptionId)
+        && incoming().uid == request.auth.uid
+        && incoming().status == 'pending'
+        && incoming().createdAt == request.time;
+      allow update: if isAdmin();
+      allow delete: if false;
+    }
+
     match /admins/{adminId} {
       allow get: if isValidId(adminId) && isOwner(adminId);
       allow list, create, update, delete: if false;
@@ -404,6 +577,105 @@ service cloud.firestore {
     match /admin_audit_logs/{logId} {
       allow get, list: if isAdmin();
       allow create: if isAdmin() && isValidId(logId) && incoming().adminUid == request.auth.uid && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    match /prediction_markets/{marketId} {
+      allow get, list: if isValidId(marketId) && isSignedIn();
+      allow create: if isValidId(marketId) && isVerifiedUser()
+        && isValidPredictionMarket(incoming(), marketId)
+        && incoming().creatorUid == request.auth.uid
+        && incoming().resolved == false
+        && incoming().status == 'Open'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(marketId) && isVerifiedUser()
+        && isValidPredictionMarket(incoming(), marketId)
+        && incoming().id == existing().id
+        && incoming().onChainMarketId == existing().onChainMarketId
+        && incoming().marketPda == existing().marketPda
+        && incoming().yesMint == existing().yesMint
+        && incoming().noMint == existing().noMint
+        && incoming().collateralMint == existing().collateralMint
+        && incoming().authorityPubkey == existing().authorityPubkey
+        && incoming().creatorUid == existing().creatorUid
+        && incoming().title == existing().title
+        && incoming().closingTime == existing().closingTime
+        && incoming().resolutionRules == existing().resolutionRules
+        && incoming().evidenceSource == existing().evidenceSource
+        && incoming().resolverRole == existing().resolverRole
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        // Strict anti-tampering lock: once resolved on-chain, outcome cannot be modified by anyone (including admins)
+        && existing().resolved == false
+        && (
+          (
+            existing().creatorUid == request.auth.uid
+            && incoming().resolved == true
+            && incoming().status == 'Resolved'
+            && 'winningOutcome' in incoming()
+            && 'resolvedEvidenceUrl' in incoming()
+            && incoming().resolvedEvidenceUrl.size() >= 8
+            && 'resolvedTxSignature' in incoming()
+            && incoming().resolvedTxSignature.size() >= 40
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'resolved', 'winningOutcome', 'resolvedEvidenceUrl', 'resolvedNotes', 'resolvedTxSignature', 'updatedAt'])
+          ) ||
+          (
+            incoming().resolved == false
+            && incoming().status == 'Disputed'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          )
+        );
+      allow delete: if false;
+    }
+
+    match /market_trades/{tradeId} {
+      allow get, list: if isValidId(tradeId) && isSignedIn();
+      allow create: if isValidId(tradeId) && isVerifiedUser()
+        && isValidMarketTrade(incoming(), tradeId)
+        && incoming().traderUid == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    match /market_comments/{commentId} {
+      allow get, list: if isValidId(commentId) && isSignedIn();
+      allow create: if isValidId(commentId) && isVerifiedUser()
+        && isValidMarketComment(incoming(), commentId)
+        && incoming().authorUid == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    match /market_disputes/{disputeId} {
+      allow get, list: if isValidId(disputeId) && isSignedIn();
+      allow create: if isValidId(disputeId) && isVerifiedUser()
+        && isValidMarketDispute(incoming(), disputeId)
+        && incoming().challengerUid == request.auth.uid
+        && incoming().status == 'Open'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(disputeId)
+        && isValidMarketDispute(incoming(), disputeId)
+        && incoming().id == existing().id
+        && incoming().marketId == existing().marketId
+        && incoming().onChainMarketId == existing().onChainMarketId
+        && incoming().challengerUid == existing().challengerUid
+        && incoming().reason == existing().reason
+        && incoming().evidenceUrl == existing().evidenceUrl
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().status in ['Under Review', 'Upheld', 'Dismissed']
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'resolutionNote', 'reviewedBy', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    match /market_audit_logs/{logId} {
+      allow get, list: if isValidId(logId) && isSignedIn();
+      allow create: if isValidId(logId) && isVerifiedUser()
+        && isValidMarketAuditEntry(incoming(), logId)
+        && incoming().actorUid == request.auth.uid
+        && incoming().createdAt == request.time;
       allow update, delete: if false;
     }
 

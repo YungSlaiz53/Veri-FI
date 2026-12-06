@@ -1,17 +1,19 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   Bot,
+  Briefcase,
   Compass,
   Gift,
-  Grid,
   Home,
   Info,
   LogOut,
   Menu,
   MessageSquare,
+  PlusCircle,
   Settings,
   ShieldCheck,
   Swords,
+  Trophy,
   User,
   Users,
   Wallet,
@@ -20,10 +22,16 @@ import {
 import { useVeriFi } from '../lib/store';
 import type { Challenge, NavTab } from '../types/verifi';
 import { formatSol } from '../utils/escrowLogic';
-import { DashboardHome } from './DashboardHome';
-import { ExploreAndCategories } from './ExploreAndCategories';
-import { MyBetsView } from './MyBetsView';
-import { SocialView } from './SocialView';
+import { formatMicroUnits } from '../utils/pmAmmMath';
+import { MarketDiscoveryHome } from './MarketDiscoveryHome';
+import { ExploreMarketsView } from './ExploreMarketsView';
+import { CreateMarketView } from './CreateMarketView';
+import { MarketDetailView } from './MarketDetailView';
+import { PortfolioView } from './PortfolioView';
+import { CommunityView } from './CommunityView';
+import { LeaderboardView } from './LeaderboardView';
+import { MarketVerificationView } from './MarketVerificationView';
+import { ChallengeArenaView } from './ChallengeArenaView';
 import { MessagesView } from './MessagesView';
 import { WalletView } from './WalletView';
 import { ReferralsView } from './ReferralsView';
@@ -35,18 +43,39 @@ import { ChallengeDetailModal } from './ChallengeDetailModal';
 import { LegalModal, type LegalDocType } from './LegalModal';
 import { AdminLoginModal } from './AdminLoginModal';
 
-const NAV_ITEMS: Array<{ id: NavTab; label: string; icon: typeof Home }> = [
-  { id: 'home', label: 'Home', icon: Home },
-  { id: 'explore', label: 'Explore', icon: Compass },
-  { id: 'categories', label: 'Categories', icon: Grid },
-  { id: 'my_bets', label: 'My Bets', icon: Swords },
-  { id: 'social', label: 'Social', icon: Users },
-  { id: 'messages', label: 'Messages', icon: MessageSquare },
-  { id: 'wallet', label: 'App Wallet', icon: Wallet },
-  { id: 'referrals', label: 'Referrals', icon: Gift },
-  { id: 'profile', label: 'Profile', icon: User },
-  { id: 'about', label: 'About', icon: Info },
-  { id: 'settings', label: 'Settings', icon: Settings },
+const NAV_GROUPS: Array<{
+  heading: string;
+  items: Array<{ id: NavTab; label: string; icon: typeof Home }>;
+}> = [
+  {
+    heading: 'Prediction Markets',
+    items: [
+      { id: 'home', label: 'Home', icon: Home },
+      { id: 'explore', label: 'Explore Markets', icon: Compass },
+      { id: 'create_market', label: 'Create Market', icon: PlusCircle },
+      { id: 'portfolio', label: 'Portfolio', icon: Briefcase },
+      { id: 'verification', label: 'Verification', icon: ShieldCheck },
+    ],
+  },
+  {
+    heading: 'Social & Arena',
+    items: [
+      { id: 'community', label: 'Community', icon: Users },
+      { id: 'leaderboard', label: 'Leaderboard', icon: Trophy },
+      { id: 'challenge_arena', label: 'Challenge Arena', icon: Swords },
+      { id: 'messages', label: 'Messages', icon: MessageSquare },
+    ],
+  },
+  {
+    heading: 'Finance & Account',
+    items: [
+      { id: 'wallet', label: 'Wallets', icon: Wallet },
+      { id: 'referrals', label: 'Referrals', icon: Gift },
+      { id: 'profile', label: 'Profile', icon: User },
+      { id: 'about', label: 'About', icon: Info },
+      { id: 'settings', label: 'Settings', icon: Settings },
+    ],
+  },
 ];
 
 export function AppShell() {
@@ -54,6 +83,7 @@ export function AppShell() {
     authMode,
     currentUser,
     wallet,
+    walletTokenBalances,
     activeTab,
     setActiveTab,
     sharedChallengeId,
@@ -133,6 +163,19 @@ export function AppShell() {
     setMobileNavOpen(false);
   };
 
+  const isNavItemActive = (itemId: NavTab) => {
+    if (activeTab === itemId) return true;
+    if (itemId === 'explore' && activeTab === 'market_detail') return true;
+    if (
+      itemId === 'challenge_arena' &&
+      (activeTab === 'categories' || activeTab === 'my_bets')
+    ) {
+      return true;
+    }
+    if (itemId === 'community' && activeTab === 'social') return true;
+    return false;
+  };
+
   return (
     <div className="min-h-screen bg-[#07080D] text-slate-100 flex">
       {/* Desktop Sidebar */}
@@ -146,32 +189,39 @@ export function AppShell() {
           <span className="text-lg font-bold text-white font-display">Veri-Fi</span>
         </div>
 
-        <nav aria-label="Workspace navigation" className="flex-1 px-3 py-4 space-y-1 overflow-y-auto">
-          {NAV_ITEMS.map((item) => {
-            const Icon = item.icon;
-            const active = activeTab === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => selectTab(item.id)}
-                className={`w-full px-3.5 py-2.5 rounded-xl text-sm font-medium flex items-center gap-3 transition-colors whitespace-nowrap ${
-                  active
-                    ? 'bg-violet-600/20 text-white border border-violet-500/35'
-                    : 'text-slate-400 hover:text-white hover:bg-white/[0.03] border border-transparent'
-                }`}
-              >
-                <Icon className="w-4 h-4 shrink-0" />
-                <span>{item.label}</span>
-              </button>
-            );
-          })}
+        <nav aria-label="Workspace navigation" className="flex-1 px-3 py-4 space-y-5 overflow-y-auto">
+          {NAV_GROUPS.map((group) => (
+            <div key={group.heading} className="space-y-1">
+              <p className="px-3.5 pb-1 text-[11px] font-semibold tracking-wide text-slate-500">
+                {group.heading}
+              </p>
+              {group.items.map((item) => {
+                const Icon = item.icon;
+                const active = isNavItemActive(item.id);
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => selectTab(item.id)}
+                    className={`w-full px-3.5 py-2 rounded-xl text-sm font-medium flex items-center gap-3 transition-colors whitespace-nowrap ${
+                      active
+                        ? 'bg-violet-600/20 text-white border border-violet-500/35'
+                        : 'text-slate-400 hover:text-white hover:bg-white/[0.03] border border-transparent'
+                    }`}
+                  >
+                    <Icon className="w-4 h-4 shrink-0" />
+                    <span>{item.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          ))}
 
           {currentUser.isAdmin && (
             <button
               type="button"
               onClick={() => selectTab('admin')}
-              className={`w-full px-3.5 py-2.5 rounded-xl text-sm font-medium flex items-center gap-3 transition-colors whitespace-nowrap mt-3 ${
+              className={`w-full px-3.5 py-2.5 rounded-xl text-sm font-medium flex items-center gap-3 transition-colors whitespace-nowrap ${
                 activeTab === 'admin'
                   ? 'bg-sky-600/20 text-white border border-sky-500/40'
                   : 'text-sky-300 hover:bg-sky-500/10 border border-transparent'
@@ -183,7 +233,7 @@ export function AppShell() {
           )}
         </nav>
 
-        <div className="p-4 border-t border-white/10 space-y-3">
+        <div className="p-4 border-t border-white/10 space-y-2.5">
           <button
             type="button"
             onClick={() => setVeriBotOpen(true)}
@@ -218,25 +268,30 @@ export function AppShell() {
                 <X className="w-5 h-5" />
               </button>
             </div>
-            <nav className="flex-1 p-3 space-y-1 overflow-y-auto">
-              {NAV_ITEMS.map((item) => {
-                const Icon = item.icon;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => selectTab(item.id)}
-                    className={`w-full px-3.5 py-2.5 rounded-xl text-sm font-medium flex items-center gap-3 ${
-                      activeTab === item.id
-                        ? 'bg-violet-600/20 text-white'
-                        : 'text-slate-300 hover:text-white'
-                    }`}
-                  >
-                    <Icon className="w-4 h-4" />
-                    <span>{item.label}</span>
-                  </button>
-                );
-              })}
+            <nav className="flex-1 p-3 space-y-4 overflow-y-auto">
+              {NAV_GROUPS.map((group) => (
+                <div key={group.heading} className="space-y-1">
+                  <p className="px-3.5 text-[11px] font-semibold text-slate-500">{group.heading}</p>
+                  {group.items.map((item) => {
+                    const Icon = item.icon;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => selectTab(item.id)}
+                        className={`w-full px-3.5 py-2 rounded-xl text-sm font-medium flex items-center gap-3 whitespace-nowrap ${
+                          isNavItemActive(item.id)
+                            ? 'bg-violet-600/20 text-white'
+                            : 'text-slate-300 hover:text-white'
+                        }`}
+                      >
+                        <Icon className="w-4 h-4 shrink-0" />
+                        <span>{item.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              ))}
               {currentUser.isAdmin && (
                 <button
                   type="button"
@@ -274,11 +329,22 @@ export function AppShell() {
               <Menu className="w-5 h-5" />
             </button>
             <span className="text-xs text-slate-400 truncate">
-              {authMode === 'demo' ? 'Workspace Preview · Solana Devnet' : 'Solana Devnet · Live Session'}
+              {authMode === 'demo'
+                ? 'Workspace Preview · Solana Devnet pm-AMM'
+                : 'Solana Devnet · Live Session'}
             </span>
           </div>
 
-          <div className="flex items-center gap-3 shrink-0">
+          <div className="flex items-center gap-2.5 shrink-0">
+            {currentUser.connectedSolanaPubkey && walletTokenBalances && (
+              <button
+                type="button"
+                onClick={() => selectTab('portfolio')}
+                className="hidden sm:inline-flex px-3 py-1.5 rounded-xl bg-[#0D101B] border border-sky-500/30 text-xs font-mono-tabular text-sky-300 hover:border-sky-400/60 whitespace-nowrap"
+              >
+                {formatMicroUnits(walletTokenBalances.usdcRaw, 2)} USDC
+              </button>
+            )}
             <button
               type="button"
               onClick={() => selectTab('wallet')}
@@ -289,7 +355,7 @@ export function AppShell() {
             <button
               type="button"
               onClick={() => setVeriBotOpen(true)}
-              className="lg:hidden px-3 py-1.5 rounded-xl bg-violet-600 text-xs font-semibold text-white inline-flex items-center gap-1.5"
+              className="lg:hidden px-3 py-1.5 rounded-xl bg-violet-600 text-xs font-semibold text-white inline-flex items-center gap-1.5 whitespace-nowrap"
             >
               <Bot className="w-3.5 h-3.5" />
               VeriBot
@@ -298,11 +364,18 @@ export function AppShell() {
         </header>
 
         <main className="flex-1 p-4 sm:p-8 max-w-7xl w-full mx-auto">
-          {activeTab === 'home' && <DashboardHome />}
-          {activeTab === 'explore' && <ExploreAndCategories initialView="explore" />}
-          {activeTab === 'categories' && <ExploreAndCategories initialView="categories" />}
-          {activeTab === 'my_bets' && <MyBetsView />}
-          {activeTab === 'social' && <SocialView />}
+          {activeTab === 'home' && <MarketDiscoveryHome />}
+          {activeTab === 'explore' && <ExploreMarketsView />}
+          {activeTab === 'create_market' && <CreateMarketView />}
+          {activeTab === 'market_detail' && <MarketDetailView />}
+          {activeTab === 'portfolio' && <PortfolioView />}
+          {activeTab === 'community' && <CommunityView />}
+          {activeTab === 'leaderboard' && <LeaderboardView />}
+          {activeTab === 'verification' && <MarketVerificationView />}
+          {activeTab === 'challenge_arena' && <ChallengeArenaView initialSection="explore" />}
+          {activeTab === 'categories' && <ChallengeArenaView initialSection="categories" />}
+          {activeTab === 'my_bets' && <ChallengeArenaView initialSection="my_bets" />}
+          {activeTab === 'social' && <CommunityView />}
           {activeTab === 'messages' && <MessagesView />}
           {activeTab === 'wallet' && <WalletView />}
           {activeTab === 'referrals' && <ReferralsView />}

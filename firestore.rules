@@ -194,6 +194,126 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    function isValidPredictionMarket(data, marketId) {
+      return data.keys().hasAll([
+          'id', 'onChainMarketId', 'marketPda', 'yesMint', 'noMint', 'collateralMint',
+          'authorityPubkey', 'creatorUid', 'title', 'description', 'category',
+          'closingTime', 'resolutionRules', 'evidenceSource', 'resolverRole',
+          'resolverDisclosure', 'disputeWindowHours', 'status', 'resolved',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'onChainMarketId', 'marketPda', 'poolPda', 'yesMint', 'noMint',
+          'collateralMint', 'authorityPubkey', 'creatorUid', 'creatorUsername',
+          'title', 'description', 'category', 'closingTime', 'resolutionRules',
+          'evidenceSource', 'resolverRole', 'resolverDisclosure', 'disputeWindowHours',
+          'status', 'resolved', 'winningOutcome', 'resolvedEvidenceUrl',
+          'resolvedNotes', 'resolvedTxSignature', 'createdAt', 'updatedAt'
+        ])
+        && data.id == marketId
+        && data.onChainMarketId is int && data.onChainMarketId > 0
+        && data.marketPda is string && data.marketPda.size() >= 32 && data.marketPda.size() <= 64
+        && (!('poolPda' in data) || (data.poolPda is string && data.poolPda.size() <= 64))
+        && data.yesMint is string && data.yesMint.size() >= 32 && data.yesMint.size() <= 64
+        && data.noMint is string && data.noMint.size() >= 32 && data.noMint.size() <= 64
+        && data.collateralMint is string && data.collateralMint.size() >= 32 && data.collateralMint.size() <= 64
+        && data.authorityPubkey is string && data.authorityPubkey.size() >= 32 && data.authorityPubkey.size() <= 64
+        && isValidId(data.creatorUid)
+        && (!('creatorUsername' in data) || (data.creatorUsername is string && data.creatorUsername.size() <= 32))
+        && data.title is string && data.title.size() >= 6 && data.title.size() <= 128
+        && data.description is string && data.description.size() >= 10 && data.description.size() <= 1500
+        && data.category in ['sports', 'crypto', 'technology', 'entertainment', 'politics', 'community']
+        && data.closingTime is timestamp
+        && data.resolutionRules is string && data.resolutionRules.size() >= 10 && data.resolutionRules.size() <= 1500
+        && data.evidenceSource is string && data.evidenceSource.size() >= 5 && data.evidenceSource.size() <= 300
+        && data.resolverRole in ['market_creator_authority', 'designated_oracle_verifier', 'community_dispute_panel']
+        && data.resolverDisclosure is string && data.resolverDisclosure.size() >= 10 && data.resolverDisclosure.size() <= 400
+        && data.disputeWindowHours is int && data.disputeWindowHours >= 1 && data.disputeWindowHours <= 168
+        && data.status in ['Open', 'Closed', 'Disputed', 'Resolved', 'Cancelled']
+        && data.resolved is bool
+        && (!('winningOutcome' in data) || data.winningOutcome is bool)
+        && (!('resolvedEvidenceUrl' in data) || (data.resolvedEvidenceUrl is string && data.resolvedEvidenceUrl.size() <= 512))
+        && (!('resolvedNotes' in data) || (data.resolvedNotes is string && data.resolvedNotes.size() <= 1000))
+        && (!('resolvedTxSignature' in data) || (data.resolvedTxSignature is string && data.resolvedTxSignature.size() <= 128))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMarketTrade(data, tradeId) {
+      return data.keys().hasAll([
+          'id', 'marketId', 'onChainMarketId', 'marketTitle', 'traderUid',
+          'traderUsername', 'walletPubkey', 'action', 'collateralAmountRaw',
+          'sharesAmountRaw', 'feeAmountRaw', 'impliedProbabilityAfter',
+          'txSignature', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'marketId', 'onChainMarketId', 'marketTitle', 'traderUid',
+          'traderUsername', 'walletPubkey', 'action', 'collateralAmountRaw',
+          'sharesAmountRaw', 'feeAmountRaw', 'impliedProbabilityAfter',
+          'txSignature', 'createdAt'
+        ])
+        && data.id == tradeId
+        && isValidId(data.marketId)
+        && data.onChainMarketId is int && data.onChainMarketId > 0
+        && data.marketTitle is string && data.marketTitle.size() >= 1 && data.marketTitle.size() <= 128
+        && isValidId(data.traderUid)
+        && data.traderUsername is string && data.traderUsername.size() >= 1 && data.traderUsername.size() <= 32
+        && data.walletPubkey is string && data.walletPubkey.size() >= 32 && data.walletPubkey.size() <= 64
+        && data.action in ['buy_yes', 'buy_no', 'sell_yes', 'sell_no', 'redeem', 'create_market', 'resolve']
+        && data.collateralAmountRaw is int && data.collateralAmountRaw >= 0
+        && data.sharesAmountRaw is int && data.sharesAmountRaw >= 0
+        && data.feeAmountRaw is int && data.feeAmountRaw >= 0
+        && data.impliedProbabilityAfter is number && data.impliedProbabilityAfter >= 0 && data.impliedProbabilityAfter <= 1
+        && data.txSignature is string && data.txSignature.size() >= 40 && data.txSignature.size() <= 128
+        && data.createdAt is timestamp;
+    }
+
+    function isValidMarketComment(data, commentId) {
+      return data.keys().hasAll(['id', 'marketId', 'authorUid', 'authorUsername', 'body', 'createdAt'])
+        && data.keys().hasOnly(['id', 'marketId', 'authorUid', 'authorUsername', 'authorNickname', 'sideStance', 'body', 'createdAt'])
+        && data.id == commentId
+        && isValidId(data.marketId)
+        && isValidId(data.authorUid)
+        && data.authorUsername is string && data.authorUsername.size() >= 1 && data.authorUsername.size() <= 32
+        && (!('authorNickname' in data) || (data.authorNickname is string && data.authorNickname.size() <= 32))
+        && (!('sideStance' in data) || data.sideStance in ['YES', 'NO', 'NEUTRAL'])
+        && data.body is string && data.body.size() >= 2 && data.body.size() <= 1000
+        && data.createdAt is timestamp;
+    }
+
+    function isValidMarketDispute(data, disputeId) {
+      return data.keys().hasAll(['id', 'marketId', 'onChainMarketId', 'marketTitle', 'challengerUid', 'challengerUsername', 'reason', 'evidenceUrl', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'marketId', 'onChainMarketId', 'marketTitle', 'challengerUid', 'challengerUsername', 'reason', 'evidenceUrl', 'status', 'resolutionNote', 'reviewedBy', 'createdAt', 'updatedAt'])
+        && data.id == disputeId
+        && isValidId(data.marketId)
+        && data.onChainMarketId is int && data.onChainMarketId > 0
+        && data.marketTitle is string && data.marketTitle.size() >= 1 && data.marketTitle.size() <= 128
+        && isValidId(data.challengerUid)
+        && data.challengerUsername is string && data.challengerUsername.size() >= 1 && data.challengerUsername.size() <= 32
+        && data.reason is string && data.reason.size() >= 10 && data.reason.size() <= 1200
+        && data.evidenceUrl is string && data.evidenceUrl.size() >= 8 && data.evidenceUrl.size() <= 512
+        && data.status in ['Open', 'Under Review', 'Upheld', 'Dismissed']
+        && (!('resolutionNote' in data) || (data.resolutionNote is string && data.resolutionNote.size() <= 1000))
+        && (!('reviewedBy' in data) || (data.reviewedBy is string && data.reviewedBy.size() <= 64))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMarketAuditEntry(data, logId) {
+      return data.keys().hasAll(['id', 'marketId', 'onChainMarketId', 'actorUid', 'actorLabel', 'actorRole', 'action', 'details', 'createdAt'])
+        && data.keys().hasOnly(['id', 'marketId', 'onChainMarketId', 'actorUid', 'actorLabel', 'actorRole', 'action', 'details', 'txSignature', 'createdAt'])
+        && data.id == logId
+        && isValidId(data.marketId)
+        && data.onChainMarketId is int && data.onChainMarketId > 0
+        && isValidId(data.actorUid)
+        && data.actorLabel is string && data.actorLabel.size() >= 1 && data.actorLabel.size() <= 64
+        && data.actorRole is string && data.actorRole.size() >= 1 && data.actorRole.size() <= 64
+        && data.action in ['MARKET_CREATED', 'EVIDENCE_ATTACHED', 'DISPUTE_FILED', 'DISPUTE_REVIEWED', 'MARKET_RESOLVED_ONCHAIN']
+        && data.details is string && data.details.size() >= 3 && data.details.size() <= 1200
+        && (!('txSignature' in data) || (data.txSignature is string && data.txSignature.size() <= 128))
+        && data.createdAt is timestamp;
+    }
+
     // --- Collection Rules ---
 
     match /users/{userId} {
@@ -457,6 +577,105 @@ service cloud.firestore {
     match /admin_audit_logs/{logId} {
       allow get, list: if isAdmin();
       allow create: if isAdmin() && isValidId(logId) && incoming().adminUid == request.auth.uid && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    match /prediction_markets/{marketId} {
+      allow get, list: if isValidId(marketId) && isSignedIn();
+      allow create: if isValidId(marketId) && isVerifiedUser()
+        && isValidPredictionMarket(incoming(), marketId)
+        && incoming().creatorUid == request.auth.uid
+        && incoming().resolved == false
+        && incoming().status == 'Open'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(marketId) && isVerifiedUser()
+        && isValidPredictionMarket(incoming(), marketId)
+        && incoming().id == existing().id
+        && incoming().onChainMarketId == existing().onChainMarketId
+        && incoming().marketPda == existing().marketPda
+        && incoming().yesMint == existing().yesMint
+        && incoming().noMint == existing().noMint
+        && incoming().collateralMint == existing().collateralMint
+        && incoming().authorityPubkey == existing().authorityPubkey
+        && incoming().creatorUid == existing().creatorUid
+        && incoming().title == existing().title
+        && incoming().closingTime == existing().closingTime
+        && incoming().resolutionRules == existing().resolutionRules
+        && incoming().evidenceSource == existing().evidenceSource
+        && incoming().resolverRole == existing().resolverRole
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        // Strict anti-tampering lock: once resolved on-chain, outcome cannot be modified by anyone (including admins)
+        && existing().resolved == false
+        && (
+          (
+            existing().creatorUid == request.auth.uid
+            && incoming().resolved == true
+            && incoming().status == 'Resolved'
+            && 'winningOutcome' in incoming()
+            && 'resolvedEvidenceUrl' in incoming()
+            && incoming().resolvedEvidenceUrl.size() >= 8
+            && 'resolvedTxSignature' in incoming()
+            && incoming().resolvedTxSignature.size() >= 40
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'resolved', 'winningOutcome', 'resolvedEvidenceUrl', 'resolvedNotes', 'resolvedTxSignature', 'updatedAt'])
+          ) ||
+          (
+            incoming().resolved == false
+            && incoming().status == 'Disputed'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          )
+        );
+      allow delete: if false;
+    }
+
+    match /market_trades/{tradeId} {
+      allow get, list: if isValidId(tradeId) && isSignedIn();
+      allow create: if isValidId(tradeId) && isVerifiedUser()
+        && isValidMarketTrade(incoming(), tradeId)
+        && incoming().traderUid == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    match /market_comments/{commentId} {
+      allow get, list: if isValidId(commentId) && isSignedIn();
+      allow create: if isValidId(commentId) && isVerifiedUser()
+        && isValidMarketComment(incoming(), commentId)
+        && incoming().authorUid == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    match /market_disputes/{disputeId} {
+      allow get, list: if isValidId(disputeId) && isSignedIn();
+      allow create: if isValidId(disputeId) && isVerifiedUser()
+        && isValidMarketDispute(incoming(), disputeId)
+        && incoming().challengerUid == request.auth.uid
+        && incoming().status == 'Open'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(disputeId)
+        && isValidMarketDispute(incoming(), disputeId)
+        && incoming().id == existing().id
+        && incoming().marketId == existing().marketId
+        && incoming().onChainMarketId == existing().onChainMarketId
+        && incoming().challengerUid == existing().challengerUid
+        && incoming().reason == existing().reason
+        && incoming().evidenceUrl == existing().evidenceUrl
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().status in ['Under Review', 'Upheld', 'Dismissed']
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'resolutionNote', 'reviewedBy', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    match /market_audit_logs/{logId} {
+      allow get, list: if isValidId(logId) && isSignedIn();
+      allow create: if isValidId(logId) && isVerifiedUser()
+        && isValidMarketAuditEntry(incoming(), logId)
+        && incoming().actorUid == request.auth.uid
+        && incoming().createdAt == request.time;
       allow update, delete: if false;
     }
 

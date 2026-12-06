@@ -77,7 +77,7 @@ export function AdminLoginModal({ isOpen, onClose }: AdminLoginModalProps) {
               autoComplete="username"
               value={login}
               onChange={(e) => setLogin(e.target.value)}
-              placeholder="Administrator username"
+              placeholder="Enter administrator login"
               className="w-full px-3.5 py-2.5 rounded-xl bg-[#07080D] border border-white/15 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-violet-500"
             />
           </div>

@@ -4,6 +4,7 @@ import {
   ArrowUpRight,
   Copy,
   ExternalLink,
+  RefreshCw,
   Send,
   ShieldCheck,
   Wallet,
@@ -16,11 +17,14 @@ import {
   shortenAddress,
 } from '../lib/solana';
 import { calculateWithdrawalBreakdown, formatSnakeLabel, formatSol } from '../utils/escrowLogic';
+import { formatMicroUnits } from '../utils/pmAmmMath';
+import { PM_AMM_PROGRAM_ID } from '../lib/pmAmm';
 
 export function WalletView() {
   const {
     currentUser,
     wallet,
+    walletTokenBalances,
     ledger,
     users,
     devnetInfo,
@@ -28,6 +32,7 @@ export function WalletView() {
     connectPrivateWallet,
     disconnectPrivateWallet,
     verifyPrivateWalletOwnership,
+    refreshWalletBalances,
     verifyDevnetDeposit,
     requestWithdrawal,
     sendInternalTransfer,
@@ -433,7 +438,37 @@ export function WalletView() {
                 <p className="text-xs font-mono-tabular text-slate-300 break-all">
                   {currentUser.connectedSolanaPubkey}
                 </p>
+
+                <div className="grid grid-cols-3 gap-2 pt-2 border-t border-white/10 text-xs">
+                  <div>
+                    <p className="text-slate-400">SOL</p>
+                    <p className="font-mono-tabular text-white font-semibold">
+                      {walletTokenBalances ? formatSol(walletTokenBalances.solLamports, 3) : '—'}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-slate-400">USDC</p>
+                    <p className="font-mono-tabular text-emerald-300 font-semibold">
+                      {walletTokenBalances ? formatMicroUnits(walletTokenBalances.usdcRaw, 2) : '—'}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-slate-400">USDG</p>
+                    <p className="font-mono-tabular text-sky-300 font-semibold">
+                      {walletTokenBalances ? formatMicroUnits(walletTokenBalances.usdgRaw, 2) : '—'}
+                    </p>
+                  </div>
+                </div>
+
                 <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void refreshWalletBalances()}
+                    className="px-3 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 text-xs text-slate-200 inline-flex items-center gap-1"
+                  >
+                    <RefreshCw className="w-3 h-3" />
+                    Refresh
+                  </button>
                   {!currentUser.walletVerified && (
                     <button
                       type="button"
@@ -487,17 +522,31 @@ export function WalletView() {
               </span>
             </p>
             <p className="truncate">
+              pm-AMM Program: <span className="font-mono-tabular text-slate-300">{shortenAddress(PM_AMM_PROGRAM_ID, 8)}</span>
+            </p>
+            <p className="truncate">
               Escrow Program: <span className="font-mono-tabular text-slate-300">{shortenAddress(devnetInfo.programId, 8)}</span>
             </p>
-            <a
-              href="https://faucet.solana.com"
-              target="_blank"
-              rel="noreferrer"
-              className="inline-flex items-center gap-1 text-sky-400 hover:text-sky-300 pt-1"
-            >
-              Get Solana Devnet Test SOL (Faucet)
-              <ExternalLink className="w-3 h-3" />
-            </a>
+            <div className="flex flex-wrap items-center gap-4 pt-1">
+              <a
+                href="https://faucet.solana.com"
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1 text-sky-400 hover:text-sky-300"
+              >
+                Solana Devnet SOL Faucet
+                <ExternalLink className="w-3 h-3" />
+              </a>
+              <a
+                href="https://faucet.circle.com/"
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1 text-emerald-400 hover:text-emerald-300"
+              >
+                Circle Devnet USDC Faucet
+                <ExternalLink className="w-3 h-3" />
+              </a>
+            </div>
           </div>
         </section>
       </div>

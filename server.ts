@@ -15,6 +15,11 @@ import {
   DEFAULT_APP_FEE_BPS,
   validateInternalTransfer,
 } from './src/utils/escrowLogic';
+import {
+  DEVNET_USDC_MINT,
+  DEVNET_USDG_MINT,
+  PM_AMM_PROGRAM_ID,
+} from './src/lib/pmAmm';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -120,7 +125,7 @@ async function startServer() {
     if (!parsed.success) {
       return res.status(400).json({ error: 'Invalid admin credentials payload.' });
     }
-    const expectedUser = process.env.ADMIN_USERNAME || 'AdminMain';
+    const expectedUser = process.env.ADMIN_USERNAME || 'ADMIN01';
     const expectedPass = process.env.ADMIN_PASSWORD || '1234567890';
     const userOk = timingSafeStringEqual(parsed.data.username.trim(), expectedUser);
     const passOk = timingSafeStringEqual(parsed.data.password, expectedPass);
@@ -309,6 +314,141 @@ async function startServer() {
     }
   });
 
+  // --- PREDICT pm-AMM Solana Devnet Prediction Markets ---
+  let cachedOnChainMarkets: {
+    fetchedAt: number;
+    marketCount: number;
+    markets: unknown[];
+  } | null = null;
+
+  app.get('/api/markets/onchain', async (req, res) => {
+    const force = req.query.force === '1';
+    const now = Date.now();
+    if (!force && cachedOnChainMarkets && now - cachedOnChainMarkets.fetchedAt < 15_000) {
+      return res.json({
+        online: true,
+        cached: true,
+        programId: PM_AMM_PROGRAM_ID,
+        usdcMint: DEVNET_USDC_MINT,
+        usdgMint: DEVNET_USDG_MINT,
+        marketCount: cachedOnChainMarkets.marketCount,
+        markets: cachedOnChainMarkets.markets,
+      });
+    }
+
+    try {
+      const { fetchLivePmAmmMarkets } = await import('./src/lib/pmAmm');
+      const live = await fetchLivePmAmmMarkets(14, SOLANA_RPC_URL);
+      cachedOnChainMarkets = {
+        fetchedAt: Date.now(),
+        marketCount: live.marketCount,
+        markets: live.markets,
+      };
+      return res.json({
+        online: true,
+        cached: false,
+        programId: PM_AMM_PROGRAM_ID,
+        usdcMint: DEVNET_USDC_MINT,
+        usdgMint: DEVNET_USDG_MINT,
+        marketCount: live.marketCount,
+        markets: live.markets,
+      });
+    } catch (err) {
+      return res.status(502).json({
+        online: false,
+        programId: PM_AMM_PROGRAM_ID,
+        usdcMint: DEVNET_USDC_MINT,
+        usdgMint: DEVNET_USDG_MINT,
+        marketCount: cachedOnChainMarkets?.marketCount ?? 0,
+        markets: cachedOnChainMarkets?.markets ?? [],
+        error:
+          err instanceof Error
+            ? `Solana Devnet pm-AMM RPC read failed: ${err.message}`
+            : 'Solana Devnet RPC unavailable.',
+      });
+    }
+  });
+
+  app.get('/api/markets/wallet-balances/:pubkey', async (req, res) => {
+    try {
+      const pubkey = new PublicKey(req.params.pubkey).toBase58();
+      const { fetchWalletTokenBalances } = await import('./src/lib/pmAmm');
+      const balances = await fetchWalletTokenBalances(pubkey, SOLANA_RPC_URL);
+      return res.json({
+        ok: true,
+        pubkey,
+        usdcMint: DEVNET_USDC_MINT,
+        usdgMint: DEVNET_USDG_MINT,
+        balances,
+      });
+    } catch (err) {
+      return res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Unable to read Devnet token balances.',
+      });
+    }
+  });
+
+  const verifyMarketTxSchema = z.object({
+    signature: z.string().min(40).max(128),
+  });
+
+  app.post('/api/markets/verify-tx', async (req, res) => {
+    const parsed = verifyMarketTxSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ verified: false, error: 'Invalid transaction signature.' });
+    }
+    const { signature } = parsed.data;
+    if (processedTxSignatures.has(signature)) {
+      return res.status(409).json({
+        verified: false,
+        error: 'Transaction signature already recorded.',
+      });
+    }
+
+    try {
+      const tx = await solanaConnection.getParsedTransaction(signature, {
+        maxSupportedTransactionVersion: 0,
+        commitment: 'confirmed',
+      });
+      if (!tx) {
+        return res.status(404).json({
+          verified: false,
+          error: 'Transaction not confirmed on Solana Devnet yet.',
+        });
+      }
+      if (tx.meta?.err) {
+        return res.status(400).json({
+          verified: false,
+          error: 'Transaction failed on-chain on Solana Devnet.',
+        });
+      }
+      const invokedPrograms: string[] = tx.transaction.message.accountKeys.map((k) =>
+        String(k.pubkey.toBase58())
+      );
+      if (!invokedPrograms.includes(PM_AMM_PROGRAM_ID)) {
+        return res.status(400).json({
+          verified: false,
+          error: `Transaction did not invoke pm-AMM program ${PM_AMM_PROGRAM_ID}.`,
+        });
+      }
+      processedTxSignatures.add(signature);
+      cachedOnChainMarkets = null;
+      return res.json({
+        verified: true,
+        signature,
+        slot: tx.slot,
+        blockTime: tx.blockTime,
+        explorerUrl: `https://explorer.solana.com/tx/${signature}?cluster=devnet`,
+      });
+    } catch (err) {
+      return res.status(502).json({
+        verified: false,
+        error: err instanceof Error ? err.message : 'Devnet verification failed.',
+      });
+    }
+  });
+
   // --- Financial Accounting Endpoints ---
   const withdrawalCalcSchema = z.object({
     grossSol: z.number().positive().max(1000),
@@ -379,15 +519,15 @@ async function startServer() {
       .optional(),
   });
 
-  const VERIBOT_SYSTEM_INSTRUCTION = `You are VeriBot, the official AI assistant for Veri-Fi ("Bet. Chat. Win.").
-Your purpose is to help users understand Veri-Fi, draft clear challenge titles/descriptions/rules, organize dispute evidence, understand the Two-Wallet System (Veri-Fi App Wallet vs Private Phantom/Solflare Wallet), explain the 2% App Fee on withdrawals (separate from Solana network fees), explain Solana Anchor PDA escrow, troubleshoot Devnet errors, and provide responsible-use guidance.
+  const VERIBOT_SYSTEM_INSTRUCTION = `You are VeriBot, the official AI assistant for Veri-Fi, a social prediction-market platform on Solana Devnet with a peer-to-peer Challenge Arena.
+Your purpose is to help users understand PREDICT's Gaussian pm-AMM protocol (Program ID ${PM_AMM_PROGRAM_ID}), YES/NO outcome shares, USDC collateral on Devnet, market resolution rules & authoritative evidence sources, dispute procedures, the Two-Wallet System (Veri-Fi App Wallet vs Phantom/Solflare), the 2% App Fee on App Wallet withdrawals, and Challenge Arena PDA escrow.
 
 STRICT SECURITY RULES YOU MUST NEVER VIOLATE:
 1. NEVER request, accept, or ask users to share private keys or seed phrases.
-2. NEVER claim you can sign transactions, transfer funds, modify App Wallet balances, or move escrow SOL.
-3. NEVER independently declare challenge winners or authorize smart-contract settlement. Only authorized resolution mechanisms settle Solana escrow.
-4. NEVER fabricate live sports scores, movie outcomes, or fake Solana transaction confirmations. If you do not have verified data, state clearly what is unknown.
-5. Remind users that Casino and Poker are currently Coming Soon and disabled, and that initial blockchain activity runs on Solana Devnet.
+2. NEVER claim you can sign transactions, transfer funds, modify market probabilities, or alter outcomes.
+3. NEVER independently declare market winners or authorize smart-contract settlement. Only the disclosed on-chain market authority can sign resolve_market after closing time.
+4. NEVER fabricate live market prices, balances, or fake Solana transaction confirmations. If you do not have verified data, state clearly what is unknown.
+5. Remind users that initial blockchain activity runs on Solana Devnet with Devnet SOL and Circle Devnet USDC, and that Casino and Poker in Challenge Arena remain Coming Soon and disabled.
 Keep responses clear, structured, concise, and helpful.`;
 
   app.post('/api/veribot', async (req, res) => {
