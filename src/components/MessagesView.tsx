@@ -24,6 +24,7 @@ import {
   type GmailMessageSummary,
   type GmailProfileSummary,
 } from '../lib/gmail';
+import { firebaseProjectId } from '../lib/firebase';
 import { useVeriFi } from '../lib/store';
 import { validateGmailComposeDraft, type GmailComposeDraft } from '../utils/gmailHelpers';
 import { GoogleSignInButton } from './GoogleSignInButton';
@@ -38,6 +39,7 @@ export function MessagesView() {
     markets,
     crowdCallPredictions,
     gmailAccessToken,
+    gmailAuthError,
     connectGmailAccount,
     disconnectGmailSession,
     sendChatMessage,
@@ -314,6 +316,21 @@ export function MessagesView() {
               <div className="pt-1">
                 <GoogleSignInButton onClick={handleConnectGmail} label="Sign in with Google" />
               </div>
+              {gmailAuthError && (
+                <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-200 leading-relaxed text-left space-y-2">
+                  <p>{gmailAuthError}</p>
+                  {gmailAuthError.toLowerCase().includes('authorized domains') && firebaseProjectId && (
+                    <a
+                      href={`https://console.firebase.google.com/project/${encodeURIComponent(firebaseProjectId)}/authentication/settings`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-block px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 text-slate-200 font-semibold text-[11px]"
+                    >
+                      Open Firebase Authorized Domains
+                    </a>
+                  )}
+                </div>
+              )}
             </div>
           ) : (
             <>

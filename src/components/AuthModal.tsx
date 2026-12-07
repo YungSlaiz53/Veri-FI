@@ -1,9 +1,11 @@
 import React, { useEffect, useState } from 'react';
 import { Eye, EyeOff, KeyRound, ShieldCheck, X } from 'lucide-react';
 import { useVeriFi } from '../lib/store';
+import { firebaseProjectId } from '../lib/firebase';
 import {
   LOCATION_OPTIONS,
   normalizeReferralCode,
+  shouldOfferAuthenticatorFallback,
   validateAuthLoginInput,
   validateAuthRegistrationInput,
   validateGmailAddress,
@@ -330,12 +332,9 @@ export function AuthModal({ initialMode = 'register', isOpen, onClose }: AuthMod
     }
   };
 
-  const isGoogleAccessBlocked = Boolean(
-    errorMsg &&
-      (errorMsg.toLowerCase().includes('access_denied') ||
-        errorMsg.toLowerCase().includes('testing mode') ||
-        errorMsg.toLowerCase().includes('popup') ||
-        errorMsg.toLowerCase().includes('disabled in firebase console'))
+  const isGoogleAccessBlocked = shouldOfferAuthenticatorFallback(errorMsg);
+  const showAuthorizedDomainsLink = Boolean(
+    errorMsg && errorMsg.toLowerCase().includes('authorized domains') && firebaseProjectId
   );
 
   const renderRegistrationFields = (includeAuthToggle: boolean) => (
@@ -461,14 +460,14 @@ export function AuthModal({ initialMode = 'register', isOpen, onClose }: AuthMod
   );
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
+    <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
       <div
         role="dialog"
         aria-modal="true"
         aria-labelledby="auth-modal-heading"
-        className="w-full max-w-md bg-[#0D101B] border border-white/15 rounded-2xl shadow-2xl overflow-hidden my-4"
+        className="w-full max-w-md max-h-[90vh] flex flex-col bg-[#0D101B] border border-white/15 rounded-2xl shadow-2xl overflow-hidden"
       >
-        <div className="flex items-center justify-between px-6 py-4 border-b border-white/10">
+        <div className="shrink-0 flex items-center justify-between px-6 py-4 border-b border-white/10">
           <div className="flex items-center gap-2.5">
             <img
               src="/src/assets/images/verifi_logo_mark_1795017981359.jpg"
@@ -495,7 +494,7 @@ export function AuthModal({ initialMode = 'register', isOpen, onClose }: AuthMod
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="p-6 space-y-4">
+        <form onSubmit={handleSubmit} className="p-6 space-y-4 overflow-y-auto">
           {mode !== 'reset' && (
             <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-[#07080D] border border-white/10">
               <button
@@ -538,24 +537,36 @@ export function AuthModal({ initialMode = 'register', isOpen, onClose }: AuthMod
           {errorMsg && (
             <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-200 leading-relaxed space-y-2">
               <p>{errorMsg}</p>
-              {isGoogleAccessBlocked && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setErrorMsg(null);
-                    setInfoMsg(
-                      'Enter your Gmail below to sign in or enroll with your 6-digit Veri-Fi Authenticator code.'
-                    );
-                    setMode('authenticator');
-                    setAuthStep('email');
-                  }}
-                  disabled={submitting}
-                  className="px-3 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 text-white font-semibold text-[11px] inline-flex items-center gap-1.5"
-                >
-                  <ShieldCheck className="w-3.5 h-3.5" />
-                  Use Veri-Fi Authenticator Instead
-                </button>
-              )}
+              <div className="flex flex-wrap items-center gap-2">
+                {isGoogleAccessBlocked && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setErrorMsg(null);
+                      setInfoMsg(
+                        'Enter your Gmail below to sign in or enroll with your 6-digit Veri-Fi Authenticator code.'
+                      );
+                      setMode('authenticator');
+                      setAuthStep('email');
+                    }}
+                    disabled={submitting}
+                    className="px-3 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 text-white font-semibold text-[11px] inline-flex items-center gap-1.5"
+                  >
+                    <ShieldCheck className="w-3.5 h-3.5" />
+                    Use Veri-Fi Authenticator Instead
+                  </button>
+                )}
+                {showAuthorizedDomainsLink && (
+                  <a
+                    href={`https://console.firebase.google.com/project/${encodeURIComponent(firebaseProjectId)}/authentication/settings`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 text-slate-200 font-semibold text-[11px]"
+                  >
+                    Open Firebase Authorized Domains
+                  </a>
+                )}
+              </div>
             </div>
           )}
 

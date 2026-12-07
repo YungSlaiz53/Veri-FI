@@ -149,3 +149,90 @@ export function validateAuthLoginInput(
     password,
   };
 }
+
+export function extractFirebaseAuthCode(err: unknown): string {
+  if (err && typeof err === 'object' && 'code' in err) {
+    const code = (err as { code?: unknown }).code;
+    if (typeof code === 'string' && code.trim()) {
+      return code.trim();
+    }
+  }
+  const msg = err instanceof Error ? err.message : typeof err === 'string' ? err : '';
+  const match = msg.match(/\((auth\/[a-z0-9-]+)\)/i);
+  return match ? match[1].toLowerCase() : '';
+}
+
+export function isFirebaseAuthFallbackCode(err: unknown): boolean {
+  const code = extractFirebaseAuthCode(err);
+  return code === 'auth/operation-not-allowed' || code === 'auth/unauthorized-domain';
+}
+
+export function formatGoogleAuthErrorMessage(
+  err: unknown,
+  options?: { currentHostname?: string; projectId?: string; isGmailConnect?: boolean }
+): string {
+  const code = extractFirebaseAuthCode(err);
+  const rawMsg = err instanceof Error ? err.message : String(err || '');
+  const combined = `${code} ${rawMsg}`.toLowerCase();
+  const hostname = options?.currentHostname?.trim() || 'this domain';
+  const projectLabel = options?.projectId?.trim() || 'your Firebase project';
+
+  if (code === 'auth/unauthorized-domain' || combined.includes('unauthorized-domain')) {
+    if (options?.isGmailConnect) {
+      return (
+        `Google OAuth blocked on "${hostname}" (auth/unauthorized-domain). ` +
+        `Firebase Authentication does not support a wildcard ("all domains") rule for OAuth security. ` +
+        `Add "${hostname}" under Firebase Console (${projectLabel}) -> Authentication -> Settings -> Authorized domains to enable Gmail OAuth here.`
+      );
+    }
+    return (
+      `Google OAuth is not authorized on "${hostname}" (auth/unauthorized-domain). ` +
+      `Firebase Authentication does not allow a wildcard ("all domains") setting for Google popups. ` +
+      `Use Veri-Fi Authenticator or Gmail + Password below—both work on all domains—or add "${hostname}" in Firebase Console (${projectLabel}) -> Authentication -> Settings -> Authorized domains.`
+    );
+  }
+
+  if (
+    combined.includes('access_denied') ||
+    combined.includes('verification process') ||
+    combined.includes('developer-approved testers') ||
+    combined.includes('403')
+  ) {
+    if (options?.isGmailConnect) {
+      return 'Google OAuth is currently in Testing mode and blocked Gmail access (Error 403: access_denied). Add this Gmail as an approved test user in Google Cloud Auth Platform or use Veri-Fi Direct Chats.';
+    }
+    return 'Google OAuth is currently in Testing mode and blocked this Gmail (Error 403: access_denied). Use the Veri-Fi Authenticator tab or Gmail + Password to sign in right away.';
+  }
+
+  if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+    return options?.isGmailConnect
+      ? 'Google authorization popup was closed before completing.'
+      : 'Google sign-in popup was closed (or blocked by Google unverified app testing screen). Use the Veri-Fi Authenticator tab or Gmail + Password instead.';
+  }
+
+  if (code === 'auth/popup-blocked') {
+    return options?.isGmailConnect
+      ? 'Browser blocked the Google authorization popup. Please allow popups for this site and try again.'
+      : 'Browser blocked the Google sign-in popup. Allow popups or sign in instantly with Veri-Fi Authenticator.';
+  }
+
+  if (code === 'auth/operation-not-allowed') {
+    return 'Google OAuth provider is disabled in Firebase Console. Use the Veri-Fi Authenticator tab or Gmail + Password to sign in.';
+  }
+
+  return rawMsg || (options?.isGmailConnect ? 'Unable to connect Gmail.' : 'Google sign in failed.');
+}
+
+export function shouldOfferAuthenticatorFallback(errorMessage?: string | null): boolean {
+  if (!errorMessage) return false;
+  const lower = errorMessage.toLowerCase();
+  return (
+    lower.includes('access_denied') ||
+    lower.includes('testing mode') ||
+    lower.includes('popup') ||
+    lower.includes('disabled in firebase console') ||
+    lower.includes('unauthorized-domain') ||
+    lower.includes('authorized domains')
+  );
+}
+

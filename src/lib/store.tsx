@@ -35,6 +35,7 @@ import {
   configureFirebaseAuthProviders,
   db,
   EMAIL_PASSWORD_SIGN_IN_METHOD,
+  firebaseProjectId,
   handleFirestoreError,
   OperationType,
   testFirestoreConnection,
@@ -138,6 +139,8 @@ import {
 } from './pmAmm';
 import {
   deriveSafeUsername,
+  formatGoogleAuthErrorMessage,
+  isFirebaseAuthFallbackCode,
   normalizeReferralCode,
   type AuthRegistrationDraft,
 } from '../utils/authConfig';
@@ -251,6 +254,7 @@ interface VeriFiContextValue {
   enterDemoSandbox: () => void;
   signInWithGoogle: (draft?: Partial<AuthRegistrationDraft>) => Promise<void>;
   gmailAccessToken: string | null;
+  gmailAuthError: string | null;
   connectGmailAccount: () => Promise<string | null>;
   disconnectGmailSession: () => void;
   loginAdminPortal: (username: string, password: string) => Promise<{ ok: boolean; error?: string }>;
@@ -504,6 +508,7 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
   const [authReady, setAuthReady] = useState(false);
   const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
   const [gmailAccessToken, setGmailAccessTokenState] = useState<string | null>(null);
+  const [gmailAuthError, setGmailAuthError] = useState<string | null>(null);
   const [appSessionToken, setAppSessionToken] = useState<string | null>(null);
   const [authenticatorEnabled, setAuthenticatorEnabled] = useState<boolean>(
     () => Boolean(initialAppSession?.authenticatorEnabled)
@@ -1626,30 +1631,13 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
         'Connected to Firebase Authentication & Firestore.'
       );
     } catch (err: unknown) {
-      const code = (err as { code?: string })?.code || '';
-      const rawMsg = err instanceof Error ? err.message : String(err || '');
-      const combined = `${code} ${rawMsg}`.toLowerCase();
-      if (
-        combined.includes('access_denied') ||
-        combined.includes('verification process') ||
-        combined.includes('developer-approved testers') ||
-        combined.includes('403')
-      ) {
-        throw new Error(
-          'Google OAuth is currently in Testing mode and blocked this Gmail (Error 403: access_denied). Use the Veri-Fi Authenticator tab or Gmail + Password to sign in right away.'
-        );
-      }
-      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
-        throw new Error(
-          'Google sign-in popup was closed (or blocked by Google unverified app testing screen). Use the Veri-Fi Authenticator tab or Gmail + Password instead.'
-        );
-      }
-      if (code === 'auth/popup-blocked') {
-        throw new Error(
-          'Browser blocked the Google sign-in popup. Allow popups or sign in instantly with Veri-Fi Authenticator.'
-        );
-      }
-      throw err;
+      const currentHostname = typeof window !== 'undefined' ? window.location.hostname : '';
+      const formatted = formatGoogleAuthErrorMessage(err, {
+        currentHostname,
+        projectId: firebaseProjectId,
+        isGmailConnect: false,
+      });
+      throw new Error(formatted);
     } finally {
       pendingAuthDraftRef.current = null;
       isSigningInWithGmailRef.current = false;
@@ -1658,6 +1646,7 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
 
   const connectGmailAccount = async (): Promise<string | null> => {
     isSigningInWithGmailRef.current = true;
+    setGmailAuthError(null);
     try {
       const provider = createGmailGoogleProvider(currentUser.email);
       const cred = await signInWithPopup(auth, provider);
@@ -1668,16 +1657,17 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
       }
       setGmailAccessToken(token);
       setGmailAccessTokenState(token);
+      setGmailAuthError(null);
       pushToast('success', 'Gmail connected', `Authorized Gmail access for ${cred.user.email || 'your Google account'}.`);
       return token;
     } catch (err: unknown) {
-      const code = (err as { code?: string })?.code;
-      const message =
-        code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request'
-          ? 'Google authorization popup was closed before completing.'
-          : err instanceof Error
-          ? err.message
-          : 'Unable to connect Gmail.';
+      const currentHostname = typeof window !== 'undefined' ? window.location.hostname : '';
+      const message = formatGoogleAuthErrorMessage(err, {
+        currentHostname,
+        projectId: firebaseProjectId,
+        isGmailConnect: true,
+      });
+      setGmailAuthError(message);
       pushToast('error', 'Gmail authorization failed', message);
       return null;
     } finally {
@@ -1688,6 +1678,7 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
   const disconnectGmailSession = () => {
     clearGmailAccessToken();
     setGmailAccessTokenState(null);
+    setGmailAuthError(null);
     pushToast('info', 'Gmail disconnected', 'In-memory Gmail session cleared.');
   };
 
@@ -1897,7 +1888,7 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
       );
     } catch (err: unknown) {
       const code = (err as { code?: string })?.code;
-      if (code === 'auth/operation-not-allowed') {
+      if (isFirebaseAuthFallbackCode(err)) {
         const res = await fetch('/api/auth/local/register', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -1936,7 +1927,7 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
       pushToast('success', 'Welcome back to Veri-Fi');
     } catch (err: unknown) {
       const code = (err as { code?: string })?.code;
-      if (code === 'auth/operation-not-allowed') {
+      if (isFirebaseAuthFallbackCode(err)) {
         const res = await fetch('/api/auth/local/login', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -2112,10 +2103,9 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
       await sendPasswordResetEmail(auth, email);
       pushToast('success', 'Password reset email sent', `Check ${email} for recovery instructions.`);
     } catch (err: unknown) {
-      const code = (err as { code?: string })?.code;
-      if (code === 'auth/operation-not-allowed') {
+      if (isFirebaseAuthFallbackCode(err)) {
         throw new Error(
-          'Password reset emails require Firebase Email/Password to be enabled, or you can sign in using your 6-digit Veri-Fi Authenticator code.'
+          'Password reset emails require this domain to be authorized and Email/Password enabled in Firebase Console, or you can sign in right away using your 6-digit Veri-Fi Authenticator code.'
         );
       }
       throw err;
@@ -2173,6 +2163,7 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
   const logout = async () => {
     clearGmailAccessToken();
     setGmailAccessTokenState(null);
+    setGmailAuthError(null);
     setAppSessionToken(null);
     setAuthenticatorEnabled(false);
     if (typeof window !== 'undefined') {
@@ -4660,6 +4651,7 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
       enterDemoSandbox,
       signInWithGoogle,
       gmailAccessToken,
+      gmailAuthError,
       connectGmailAccount,
       disconnectGmailSession,
       loginAdminPortal,

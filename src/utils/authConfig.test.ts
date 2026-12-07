@@ -2,9 +2,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   deriveSafeUsername,
+  extractFirebaseAuthCode,
+  formatGoogleAuthErrorMessage,
   formatLocationLabel,
+  isFirebaseAuthFallbackCode,
   LOCATION_OPTIONS,
   normalizeReferralCode,
+  shouldOfferAuthenticatorFallback,
   validateAuthLoginInput,
   validateAuthRegistrationInput,
   validateGmailAddress,
@@ -126,3 +130,45 @@ test('location options and username derivation adhere to Firestore constraints',
   assert.ok(derived.length >= 3 && derived.length <= 32);
   assert.match(derived, /^[a-zA-Z0-9_]+$/);
 });
+
+test('extractFirebaseAuthCode and isFirebaseAuthFallbackCode handle unauthorized-domain and operation-not-allowed', () => {
+  const unauthErr = Object.assign(new Error('Firebase: Error (auth/unauthorized-domain).'), {
+    code: 'auth/unauthorized-domain',
+  });
+  assert.equal(extractFirebaseAuthCode(unauthErr), 'auth/unauthorized-domain');
+  assert.equal(isFirebaseAuthFallbackCode(unauthErr), true);
+
+  const msgOnlyErr = new Error('Firebase: Error (auth/unauthorized-domain).');
+  assert.equal(extractFirebaseAuthCode(msgOnlyErr), 'auth/unauthorized-domain');
+  assert.equal(isFirebaseAuthFallbackCode(msgOnlyErr), true);
+
+  const opNotAllowed = { code: 'auth/operation-not-allowed' };
+  assert.equal(isFirebaseAuthFallbackCode(opNotAllowed), true);
+
+  const wrongPassword = { code: 'auth/wrong-password' };
+  assert.equal(isFirebaseAuthFallbackCode(wrongPassword), false);
+});
+
+test('formatGoogleAuthErrorMessage explains Firebase domain policy and enables Authenticator fallback CTA', () => {
+  const unauthErr = Object.assign(new Error('Firebase: Error (auth/unauthorized-domain).'), {
+    code: 'auth/unauthorized-domain',
+  });
+  const signInMsg = formatGoogleAuthErrorMessage(unauthErr, {
+    currentHostname: 'ais-pre-demo.run.app',
+    projectId: 'yarling-pottery-czbz0',
+    isGmailConnect: false,
+  });
+  assert.match(signInMsg, /ais-pre-demo\.run\.app/);
+  assert.match(signInMsg, /Authorized domains/);
+  assert.match(signInMsg, /Veri-Fi Authenticator/);
+  assert.equal(shouldOfferAuthenticatorFallback(signInMsg), true);
+
+  const gmailMsg = formatGoogleAuthErrorMessage(unauthErr, {
+    currentHostname: 'custom.example.com',
+    projectId: 'yarling-pottery-czbz0',
+    isGmailConnect: true,
+  });
+  assert.match(gmailMsg, /custom\.example\.com/);
+  assert.match(gmailMsg, /Authorized domains/);
+});
+
