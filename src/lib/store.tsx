@@ -41,6 +41,7 @@ import {
 } from './firebase';
 import {
   clearGmailAccessToken,
+  createBasicGoogleSignInProvider,
   createGmailGoogleProvider,
   getGmailAccessToken,
   setGmailAccessToken,
@@ -152,6 +153,7 @@ import {
   INITIAL_SIMULATED_WALLET,
   type SimulatedTokenWallet,
 } from '../utils/simulatedSolanaAdapter';
+import { formatWalletExtensionError } from '../utils/walletErrors';
 
 export interface ToastMessage {
   id: string;
@@ -245,7 +247,7 @@ interface VeriFiContextValue {
   pushToast: (tone: ToastMessage['tone'], title: string, description?: string) => void;
   dismissToast: (id: string) => void;
 
-  // Auth & Gmail OAuth actions
+  // Auth, Authenticator & Gmail OAuth actions
   enterDemoSandbox: () => void;
   signInWithGoogle: (draft?: Partial<AuthRegistrationDraft>) => Promise<void>;
   gmailAccessToken: string | null;
@@ -254,6 +256,21 @@ interface VeriFiContextValue {
   loginAdminPortal: (username: string, password: string) => Promise<{ ok: boolean; error?: string }>;
   registerWithEmail: (input: AuthRegistrationDraft) => Promise<void>;
   loginWithEmail: (email: string, password: string) => Promise<void>;
+  authenticatorEnabled: boolean;
+  hasAppBearerSession: boolean;
+  checkAuthenticatorStatus: (gmail: string) => Promise<{ registered: boolean; authenticatorEnabled: boolean }>;
+  beginAuthenticatorRegistration: (
+    input: AuthRegistrationDraft
+  ) => Promise<{ enrollmentToken: string; gmail: string; secretGrouped: string; otpauthUri: string }>;
+  completeAuthenticatorRegistration: (enrollmentToken: string, code: string) => Promise<void>;
+  loginWithAuthenticator: (gmail: string, code: string) => Promise<void>;
+  linkPasswordAccountToAuthenticator: (
+    gmail: string,
+    password: string
+  ) => Promise<{ secretGrouped: string; otpauthUri: string }>;
+  beginAuthenticatorSetup: () => Promise<{ gmail: string; secretGrouped: string; otpauthUri: string }>;
+  confirmAuthenticatorSetup: (code: string) => Promise<void>;
+  disableAuthenticator: (verification: { code?: string; password?: string }) => Promise<void>;
   requestPasswordReset: (email: string) => Promise<void>;
   resendVerificationEmail: () => Promise<void>;
   refreshEmailVerificationStatus: () => Promise<boolean>;
@@ -438,7 +455,43 @@ interface VeriFiContextValue {
 
 const VeriFiContext = createContext<VeriFiContextValue | null>(null);
 
+function readSavedAppSession(): {
+  uid: string;
+  name: string;
+  nickname: string;
+  username: string;
+  gmail: string;
+  location: string;
+  ownReferralCode: string;
+  isAdmin: boolean;
+  authenticatorEnabled: boolean;
+} | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = localStorage.getItem('verifi_app_session');
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed?.uid && parsed?.gmail) {
+      return {
+        uid: String(parsed.uid),
+        name: String(parsed.name || ''),
+        nickname: String(parsed.nickname || ''),
+        username: String(parsed.username || ''),
+        gmail: String(parsed.gmail),
+        location: String(parsed.location || 'GLOBAL'),
+        ownReferralCode: String(parsed.ownReferralCode || ''),
+        isAdmin: Boolean(parsed.isAdmin || parsed.gmail === 'blessedogle52@gmail.com'),
+        authenticatorEnabled: Boolean(parsed.authenticatorEnabled),
+      };
+    }
+  } catch {
+    // ignore invalid JSON
+  }
+  return null;
+}
+
 export function VeriFiProvider({ children }: { children: React.ReactNode }) {
+  const initialAppSession = React.useMemo(() => readSavedAppSession(), []);
   const [authMode, setAuthMode] = useState<'unauthenticated' | 'firebase' | 'demo'>(() => {
     if (typeof window !== 'undefined') {
       const params = new URLSearchParams(window.location.search);
@@ -446,14 +499,38 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
         return 'demo';
       }
     }
-    return 'unauthenticated';
+    return initialAppSession ? 'demo' : 'unauthenticated';
   });
   const [authReady, setAuthReady] = useState(false);
   const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
   const [gmailAccessToken, setGmailAccessTokenState] = useState<string | null>(null);
+  const [appSessionToken, setAppSessionToken] = useState<string | null>(null);
+  const [authenticatorEnabled, setAuthenticatorEnabled] = useState<boolean>(
+    () => Boolean(initialAppSession?.authenticatorEnabled)
+  );
   const isSigningInWithGmailRef = React.useRef(false);
 
-  const [currentUser, setCurrentUser] = useState<UserProfile>(DEMO_CURRENT_USER);
+  const [currentUser, setCurrentUser] = useState<UserProfile>(() =>
+    initialAppSession
+      ? {
+          ...DEMO_CURRENT_USER,
+          uid: initialAppSession.uid,
+          username: initialAppSession.username || DEMO_CURRENT_USER.username,
+          displayName: initialAppSession.name || DEMO_CURRENT_USER.displayName,
+          nickname: initialAppSession.nickname || '',
+          email: initialAppSession.gmail,
+          jurisdictionCode: initialAppSession.location || 'GLOBAL',
+          referralCode: initialAppSession.ownReferralCode || DEMO_CURRENT_USER.referralCode,
+          isAdmin: initialAppSession.isAdmin,
+          emailVerified: true,
+          completedChallenges: 0,
+          wins: 0,
+          losses: 0,
+          followingIds: [],
+          blockedUserIds: [],
+        }
+      : DEMO_CURRENT_USER
+  );
   const [wallet, setWallet] = useState<WalletAccount>(DEMO_WALLET_ACCOUNT);
   const [ledger, setLedger] = useState<WalletLedgerEntry[]>(DEMO_LEDGER);
   const [challenges, setChallenges] = useState<Challenge[]>(DEMO_CHALLENGES);
@@ -1004,9 +1081,11 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
                 location?: string;
                 ownReferralCode?: string;
                 isAdmin?: boolean;
+                authenticatorEnabled?: boolean;
               };
               if (saved?.uid && saved?.gmail) {
                 setAuthMode('demo');
+                setAuthenticatorEnabled(Boolean(saved.authenticatorEnabled));
                 setCurrentUser((prev) => ({
                   ...prev,
                   uid: saved.uid!,
@@ -1473,14 +1552,9 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
     pendingAuthDraftRef.current = cleanDraft;
     isSigningInWithGmailRef.current = true;
     try {
-      const provider = createGmailGoogleProvider(cleanDraft?.gmail);
+      const provider = createBasicGoogleSignInProvider(cleanDraft?.gmail);
       const cred = await signInWithPopup(auth, provider);
       const user = cred.user;
-      const oauthCred = GoogleAuthProvider.credentialFromResult(cred);
-      if (oauthCred?.accessToken) {
-        setGmailAccessToken(oauthCred.accessToken);
-        setGmailAccessTokenState(oauthCred.accessToken);
-      }
 
       if (cleanDraft && user.emailVerified) {
         const userRef = doc(db, 'users', user.uid);
@@ -1549,14 +1623,31 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
       pushToast(
         'success',
         'Signed in with Google',
-        oauthCred?.accessToken
-          ? 'Connected to Firebase Authentication and Gmail.'
-          : 'Connected to Firebase Authentication & Firestore.'
+        'Connected to Firebase Authentication & Firestore.'
       );
     } catch (err: unknown) {
-      const code = (err as { code?: string })?.code;
+      const code = (err as { code?: string })?.code || '';
+      const rawMsg = err instanceof Error ? err.message : String(err || '');
+      const combined = `${code} ${rawMsg}`.toLowerCase();
+      if (
+        combined.includes('access_denied') ||
+        combined.includes('verification process') ||
+        combined.includes('developer-approved testers') ||
+        combined.includes('403')
+      ) {
+        throw new Error(
+          'Google OAuth is currently in Testing mode and blocked this Gmail (Error 403: access_denied). Use the Veri-Fi Authenticator tab or Gmail + Password to sign in right away.'
+        );
+      }
       if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
-        throw new Error('Google sign-in popup was closed before completing authorization.');
+        throw new Error(
+          'Google sign-in popup was closed (or blocked by Google unverified app testing screen). Use the Veri-Fi Authenticator tab or Gmail + Password instead.'
+        );
+      }
+      if (code === 'auth/popup-blocked') {
+        throw new Error(
+          'Browser blocked the Google sign-in popup. Allow popups or sign in instantly with Veri-Fi Authenticator.'
+        );
       }
       throw err;
     } finally {
@@ -1700,19 +1791,40 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
     return null;
   };
 
-  const activateLocalAppAccountSession = (account: {
-    uid: string;
-    name: string;
-    nickname: string;
-    username: string;
-    gmail: string;
-    location: string;
-    ownReferralCode: string;
-    isAdmin: boolean;
-  }) => {
+  const activateLocalAppAccountSession = (
+    account: {
+      uid: string;
+      name: string;
+      nickname: string;
+      username: string;
+      gmail: string;
+      location: string;
+      ownReferralCode: string;
+      isAdmin: boolean;
+      authenticatorEnabled?: boolean;
+    },
+    sessionToken?: string | null
+  ) => {
+    if (sessionToken) {
+      setAppSessionToken(sessionToken);
+    }
+    setAuthenticatorEnabled(Boolean(account.authenticatorEnabled));
     if (typeof window !== 'undefined') {
       try {
-        localStorage.setItem('verifi_app_session', JSON.stringify(account));
+        localStorage.setItem(
+          'verifi_app_session',
+          JSON.stringify({
+            uid: account.uid,
+            name: account.name,
+            nickname: account.nickname,
+            username: account.username,
+            gmail: account.gmail,
+            location: account.location,
+            ownReferralCode: account.ownReferralCode,
+            isAdmin: account.isAdmin,
+            authenticatorEnabled: Boolean(account.authenticatorEnabled),
+          })
+        );
       } catch {
         // ignore storage restrictions
       }
@@ -1795,11 +1907,11 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
         if (!res.ok || !json.account) {
           throw new Error(json.error || 'Unable to register account.');
         }
-        activateLocalAppAccountSession(json.account);
+        activateLocalAppAccountSession(json.account, json.sessionToken);
         pushToast(
           'success',
           'Account registered',
-          'Signed in with your Gmail and password. Use Sign in with Google anytime to connect live Gmail & Firestore sync.'
+          'Signed in with your Gmail and password. You can also enable Veri-Fi Authenticator in Settings.'
         );
         return;
       }
@@ -1834,7 +1946,7 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
         if (!res.ok || !json.account) {
           throw new Error(json.error || 'Invalid Gmail or password.');
         }
-        activateLocalAppAccountSession(json.account);
+        activateLocalAppAccountSession(json.account, json.sessionToken);
         pushToast('success', 'Welcome back to Veri-Fi', `Signed in as ${json.account.nickname || json.account.name}.`);
         return;
       }
@@ -1849,6 +1961,152 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
+  const checkAuthenticatorStatus = async (gmail: string) => {
+    const res = await fetch(`/api/auth/authenticator/status?gmail=${encodeURIComponent(gmail.trim().toLowerCase())}`);
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(json.error || 'Unable to check authenticator status.');
+    }
+    return {
+      registered: Boolean(json.registered),
+      authenticatorEnabled: Boolean(json.authenticatorEnabled),
+    };
+  };
+
+  const beginAuthenticatorRegistration = async (input: AuthRegistrationDraft) => {
+    const res = await fetch('/api/auth/authenticator/begin-register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(input),
+    });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok || !json.enrollmentToken) {
+      throw new Error(json.error || 'Unable to start authenticator registration.');
+    }
+    return {
+      enrollmentToken: String(json.enrollmentToken),
+      gmail: String(json.gmail),
+      secretGrouped: String(json.secretGrouped),
+      otpauthUri: String(json.otpauthUri),
+    };
+  };
+
+  const completeAuthenticatorRegistration = async (enrollmentToken: string, code: string) => {
+    const res = await fetch('/api/auth/authenticator/complete-register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enrollmentToken, code }),
+    });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok || !json.account) {
+      throw new Error(json.error || 'Unable to verify authenticator code.');
+    }
+    activateLocalAppAccountSession(json.account, json.sessionToken);
+    pushToast(
+      'success',
+      'Authenticator Verified & Signed In',
+      `${json.account.gmail} is now protected and authenticated via Veri-Fi Authenticator.`
+    );
+  };
+
+  const loginWithAuthenticator = async (gmail: string, code: string) => {
+    const res = await fetch('/api/auth/authenticator/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ gmail: gmail.trim().toLowerCase(), code }),
+    });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok || !json.account) {
+      throw new Error(json.error || 'Invalid Gmail or 6-digit authenticator code.');
+    }
+    activateLocalAppAccountSession(json.account, json.sessionToken);
+    pushToast(
+      'success',
+      'Signed in via Authenticator',
+      `Welcome back, ${json.account.nickname || json.account.name}.`
+    );
+  };
+
+  const linkPasswordAccountToAuthenticator = async (gmail: string, password: string) => {
+    const res = await fetch('/api/auth/authenticator/link-password-account', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ gmail: gmail.trim().toLowerCase(), password }),
+    });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok || !json.otpauthUri || !json.sessionToken) {
+      throw new Error(json.error || 'Unable to verify password for authenticator setup.');
+    }
+    setAppSessionToken(json.sessionToken);
+    return {
+      secretGrouped: String(json.secretGrouped),
+      otpauthUri: String(json.otpauthUri),
+    };
+  };
+
+  const beginAuthenticatorSetup = async () => {
+    if (!appSessionToken) {
+      throw new Error('Sign in with your Gmail & password or Authenticator first to verify your session.');
+    }
+    const res = await fetch('/api/auth/authenticator/setup', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${appSessionToken}`,
+      },
+      body: JSON.stringify({}),
+    });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok || !json.otpauthUri) {
+      throw new Error(json.error || 'Unable to initialize authenticator setup.');
+    }
+    return {
+      gmail: String(json.gmail),
+      secretGrouped: String(json.secretGrouped),
+      otpauthUri: String(json.otpauthUri),
+    };
+  };
+
+  const confirmAuthenticatorSetup = async (code: string) => {
+    if (!appSessionToken) {
+      throw new Error('Session expired. Please sign in again to activate Authenticator.');
+    }
+    const res = await fetch('/api/auth/authenticator/confirm', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${appSessionToken}`,
+      },
+      body: JSON.stringify({ code }),
+    });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok || !json.account) {
+      throw new Error(json.error || 'Invalid 6-digit authenticator verification code.');
+    }
+    activateLocalAppAccountSession(json.account, appSessionToken);
+    pushToast('success', 'Veri-Fi Authenticator Enabled', 'You can now sign in with your 6-digit TOTP code.');
+  };
+
+  const disableAuthenticator = async (verification: { code?: string; password?: string }) => {
+    if (!appSessionToken) {
+      throw new Error('Sign in again to verify your session before changing Authenticator settings.');
+    }
+    const res = await fetch('/api/auth/authenticator/disable', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${appSessionToken}`,
+      },
+      body: JSON.stringify(verification),
+    });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok || !json.account) {
+      throw new Error(json.error || 'Unable to disable Authenticator.');
+    }
+    activateLocalAppAccountSession(json.account, appSessionToken);
+    pushToast('info', 'Veri-Fi Authenticator Disabled', 'Sign in using your Gmail & password or re-enable anytime.');
+  };
+
   const requestPasswordReset = async (email: string) => {
     try {
       await sendPasswordResetEmail(auth, email);
@@ -1857,7 +2115,7 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
       const code = (err as { code?: string })?.code;
       if (code === 'auth/operation-not-allowed') {
         throw new Error(
-          'Password reset emails require Email/Password to be enabled in Firebase Console, or you can use Sign in with Google below.'
+          'Password reset emails require Firebase Email/Password to be enabled, or you can sign in using your 6-digit Veri-Fi Authenticator code.'
         );
       }
       throw err;
@@ -1888,9 +2146,24 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
   };
 
   const updateAccountPassword = async (newPassword: string) => {
-    if (authMode === 'demo') {
-      pushToast('info', 'Demo Preview Mode', 'Password changes require a live Firebase Auth session.');
+    if (appSessionToken) {
+      const res = await fetch('/api/auth/local/password', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${appSessionToken}`,
+        },
+        body: JSON.stringify({ newPassword }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || !json.ok) {
+        throw new Error(json.error || 'Unable to update password.');
+      }
+      pushToast('success', 'Password updated');
       return;
+    }
+    if (authMode === 'demo') {
+      throw new Error('Sign in with your Gmail & password or Authenticator to verify your session first.');
     }
     if (!auth.currentUser) throw new Error('Not signed in.');
     await updatePassword(auth.currentUser, newPassword);
@@ -1900,6 +2173,8 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
   const logout = async () => {
     clearGmailAccessToken();
     setGmailAccessTokenState(null);
+    setAppSessionToken(null);
+    setAuthenticatorEnabled(false);
     if (typeof window !== 'undefined') {
       try {
         localStorage.removeItem('verifi_app_session');
@@ -2370,7 +2645,7 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
       pushToast('success', `${provider} connected`, `Address: ${res.pubkey.slice(0, 8)}...`);
       return true;
     } catch (err) {
-      pushToast('error', `${provider} connection failed`, err instanceof Error ? err.message : 'Unable to connect');
+      pushToast('error', `${provider} connection failed`, formatWalletExtensionError(err, provider));
       return false;
     }
   };
@@ -2415,7 +2690,11 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
       pushToast('success', 'Wallet ownership verified', 'Ed25519 signature validated on backend.');
       return true;
     } catch (err) {
-      pushToast('error', 'Verification failed', err instanceof Error ? err.message : 'Unknown error');
+      pushToast(
+        'error',
+        'Verification failed',
+        formatWalletExtensionError(err, currentUser.walletProvider || 'Wallet')
+      );
       return false;
     }
   };
@@ -4386,6 +4665,16 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
       loginAdminPortal,
       registerWithEmail,
       loginWithEmail,
+      authenticatorEnabled,
+      hasAppBearerSession: Boolean(appSessionToken),
+      checkAuthenticatorStatus,
+      beginAuthenticatorRegistration,
+      completeAuthenticatorRegistration,
+      loginWithAuthenticator,
+      linkPasswordAccountToAuthenticator,
+      beginAuthenticatorSetup,
+      confirmAuthenticatorSetup,
+      disableAuthenticator,
       requestPasswordReset,
       resendVerificationEmail,
       refreshEmailVerificationStatus,
@@ -4461,6 +4750,8 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
       authReady,
       firebaseUser,
       gmailAccessToken,
+      appSessionToken,
+      authenticatorEnabled,
       currentUser,
       wallet,
       ledger,

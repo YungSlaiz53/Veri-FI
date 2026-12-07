@@ -1,8 +1,9 @@
 import React, { useEffect, useState } from 'react';
-import { BarChart3, CheckCircle2, ShieldAlert } from 'lucide-react';
+import { BarChart3, CheckCircle2, KeyRound, ShieldAlert } from 'lucide-react';
 import { useVeriFi } from '../lib/store';
 import { formatLocationLabel, LOCATION_OPTIONS } from '../utils/authConfig';
 import { formatPredictionCategory } from '../utils/pmAmmMath';
+import { AuthenticatorSetupBox } from './AuthenticatorSetupBox';
 
 export function ProfileSettingsView({ mode }: { mode: 'profile' | 'settings' }) {
   const {
@@ -10,6 +11,12 @@ export function ProfileSettingsView({ mode }: { mode: 'profile' | 'settings' }) 
     users,
     userStatsByUid,
     crowdCallPredictions,
+    authenticatorEnabled,
+    hasAppBearerSession,
+    beginAuthenticatorSetup,
+    linkPasswordAccountToAuthenticator,
+    confirmAuthenticatorSetup,
+    disableAuthenticator,
     updateUserProfile,
     resendVerificationEmail,
     refreshEmailVerificationStatus,
@@ -32,6 +39,18 @@ export function ProfileSettingsView({ mode }: { mode: 'profile' | 'settings' }) 
   const [dailyLimit, setDailyLimit] = useState(String(currentUser.dailyStakeLimitSol));
   const [newPassword, setNewPassword] = useState('');
   const [passwordStatus, setPasswordStatus] = useState<string | null>(null);
+  const [authSetup, setAuthSetup] = useState<{
+    gmail: string;
+    secretGrouped: string;
+    otpauthUri: string;
+  } | null>(null);
+  const [authCode, setAuthCode] = useState('');
+  const [verifyPassForAuth, setVerifyPassForAuth] = useState('');
+  const [needsPassVerifyForAuth, setNeedsPassVerifyForAuth] = useState(false);
+  const [authStatusMsg, setAuthStatusMsg] = useState<string | null>(null);
+  const [authBusy, setAuthBusy] = useState(false);
+  const [disableAuthOpen, setDisableAuthOpen] = useState(false);
+  const [disableAuthCode, setDisableAuthCode] = useState('');
 
   useEffect(() => {
     setDisplayName(currentUser.displayName);
@@ -334,10 +353,12 @@ export function ProfileSettingsView({ mode }: { mode: 'profile' | 'settings' }) 
       {/* Account Security & Blocked Users */}
       <div className="grid md:grid-cols-2 gap-6">
         <div className="rounded-2xl bg-[#0D101B] border border-white/10 p-6 space-y-4">
-          <h2 className="text-base font-semibold text-white">Account Security (Gmail &amp; Password)</h2>
+          <h2 className="text-base font-semibold text-white">Account Security &amp; Authenticator</h2>
           <div className="flex items-center justify-between text-xs">
             <span className="text-slate-300">Authentication Method</span>
-            <span className="text-sky-300 font-medium">Gmail &amp; Password</span>
+            <span className="text-sky-300 font-medium">
+              {authenticatorEnabled ? 'Gmail + Authenticator (TOTP)' : 'Gmail & Password'}
+            </span>
           </div>
           <div className="flex items-center justify-between gap-2 text-xs">
             <span className="text-slate-300">Email Verification</span>
@@ -364,6 +385,224 @@ export function ProfileSettingsView({ mode }: { mode: 'profile' | 'settings' }) 
                 </button>
               </div>
             )}
+          </div>
+
+          {/* Veri-Fi Authenticator (TOTP) Management */}
+          <div className="pt-3 border-t border-white/10 space-y-3">
+            <div className="flex items-center justify-between gap-2 text-xs">
+              <div className="flex items-center gap-1.5 text-slate-200 font-medium">
+                <KeyRound className="w-3.5 h-3.5 text-violet-400" />
+                <span>Veri-Fi Authenticator (6-Digit TOTP)</span>
+              </div>
+              <span
+                className={`text-[11px] font-semibold ${
+                  authenticatorEnabled ? 'text-emerald-300' : 'text-slate-400'
+                }`}
+              >
+                {authenticatorEnabled ? 'Enabled' : 'Not Configured'}
+              </span>
+            </div>
+
+            {!authSetup && !needsPassVerifyForAuth && (
+              <div className="flex flex-wrap gap-2">
+                {!authenticatorEnabled ? (
+                  <button
+                    type="button"
+                    disabled={authBusy}
+                    onClick={async () => {
+                      setAuthStatusMsg(null);
+                      if (!hasAppBearerSession) {
+                        setNeedsPassVerifyForAuth(true);
+                        return;
+                      }
+                      setAuthBusy(true);
+                      try {
+                        const setup = await beginAuthenticatorSetup();
+                        setAuthSetup(setup);
+                        setAuthCode('');
+                      } catch (err) {
+                        setAuthStatusMsg(err instanceof Error ? err.message : 'Unable to start setup.');
+                      } finally {
+                        setAuthBusy(false);
+                      }
+                    }}
+                    className="px-3.5 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 text-xs font-semibold text-white disabled:opacity-50"
+                  >
+                    Enable Veri-Fi Authenticator
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={authBusy}
+                    onClick={async () => {
+                      setAuthStatusMsg(null);
+                      if (!hasAppBearerSession) {
+                        setAuthStatusMsg(
+                          'Sign out and sign back in with your 6-digit code to modify Authenticator settings.'
+                        );
+                        return;
+                      }
+                      setAuthBusy(true);
+                      try {
+                        const setup = await beginAuthenticatorSetup();
+                        setAuthSetup(setup);
+                        setAuthCode('');
+                      } catch (err) {
+                        setAuthStatusMsg(err instanceof Error ? err.message : 'Unable to rotate key.');
+                      } finally {
+                        setAuthBusy(false);
+                      }
+                    }}
+                    className="px-3.5 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-medium text-slate-200"
+                  >
+                    Rotate Authenticator Key
+                  </button>
+                )}
+
+                {authenticatorEnabled && hasAppBearerSession && (
+                  <button
+                    type="button"
+                    disabled={authBusy}
+                    onClick={() => {
+                      setDisableAuthOpen((prev) => !prev);
+                      setDisableAuthCode('');
+                      setAuthStatusMsg(null);
+                    }}
+                    className="px-3.5 py-2 rounded-xl bg-rose-600/15 hover:bg-rose-600/25 border border-rose-500/30 text-xs font-medium text-rose-200"
+                  >
+                    Disable
+                  </button>
+                )}
+              </div>
+            )}
+
+            {disableAuthOpen && !authSetup && (
+              <div className="rounded-xl bg-[#07080D] border border-rose-500/30 p-3 space-y-2">
+                <p className="text-[11px] text-rose-200">
+                  Enter your current 6-digit Authenticator code to disable TOTP login:
+                </p>
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={6}
+                    value={disableAuthCode}
+                    onChange={(e) => setDisableAuthCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                    placeholder="000000"
+                    className="w-32 px-3 py-2 rounded-xl bg-[#0D101B] border border-white/15 text-center text-xs font-mono-tabular text-white"
+                  />
+                  <button
+                    type="button"
+                    disabled={authBusy || disableAuthCode.length !== 6}
+                    onClick={async () => {
+                      setAuthBusy(true);
+                      setAuthStatusMsg(null);
+                      try {
+                        await disableAuthenticator({ code: disableAuthCode });
+                        setDisableAuthOpen(false);
+                        setDisableAuthCode('');
+                        setAuthStatusMsg('Authenticator disabled.');
+                      } catch (err) {
+                        setAuthStatusMsg(err instanceof Error ? err.message : 'Unable to disable.');
+                      } finally {
+                        setAuthBusy(false);
+                      }
+                    }}
+                    className="px-3 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-xs font-semibold text-white disabled:opacity-50"
+                  >
+                    Confirm Disable
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDisableAuthOpen(false);
+                      setDisableAuthCode('');
+                    }}
+                    className="px-2.5 py-2 rounded-xl text-xs text-slate-400 hover:text-white"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {needsPassVerifyForAuth && !authSetup && (
+              <div className="rounded-xl bg-[#07080D] border border-white/10 p-3 space-y-2">
+                <p className="text-[11px] text-slate-300">
+                  Verify your password for {currentUser.email || 'your account'} to generate an Authenticator QR code:
+                </p>
+                <div className="flex gap-2">
+                  <input
+                    type="password"
+                    value={verifyPassForAuth}
+                    onChange={(e) => setVerifyPassForAuth(e.target.value)}
+                    placeholder="Current password"
+                    className="flex-1 px-3 py-2 rounded-xl bg-[#0D101B] border border-white/15 text-xs text-white"
+                  />
+                  <button
+                    type="button"
+                    disabled={authBusy || !verifyPassForAuth}
+                    onClick={async () => {
+                      if (!currentUser.email) return;
+                      setAuthBusy(true);
+                      setAuthStatusMsg(null);
+                      try {
+                        const setup = await linkPasswordAccountToAuthenticator(
+                          currentUser.email,
+                          verifyPassForAuth
+                        );
+                        setAuthSetup({
+                          gmail: currentUser.email,
+                          secretGrouped: setup.secretGrouped,
+                          otpauthUri: setup.otpauthUri,
+                        });
+                        setNeedsPassVerifyForAuth(false);
+                        setVerifyPassForAuth('');
+                        setAuthCode('');
+                      } catch (err) {
+                        setAuthStatusMsg(err instanceof Error ? err.message : 'Verification failed.');
+                      } finally {
+                        setAuthBusy(false);
+                      }
+                    }}
+                    className="px-3 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 text-xs font-semibold text-white"
+                  >
+                    Verify
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {authSetup && (
+              <AuthenticatorSetupBox
+                gmail={authSetup.gmail}
+                otpauthUri={authSetup.otpauthUri}
+                secretGrouped={authSetup.secretGrouped}
+                code={authCode}
+                onCodeChange={setAuthCode}
+                submitting={authBusy}
+                onConfirm={async () => {
+                  setAuthBusy(true);
+                  setAuthStatusMsg(null);
+                  try {
+                    await confirmAuthenticatorSetup(authCode);
+                    setAuthSetup(null);
+                    setAuthCode('');
+                    setAuthStatusMsg('Veri-Fi Authenticator is active.');
+                  } catch (err) {
+                    setAuthStatusMsg(err instanceof Error ? err.message : 'Invalid 6-digit code.');
+                  } finally {
+                    setAuthBusy(false);
+                  }
+                }}
+                onCancel={() => {
+                  setAuthSetup(null);
+                  setAuthCode('');
+                }}
+              />
+            )}
+
+            {authStatusMsg && <p className="text-[11px] text-slate-300">{authStatusMsg}</p>}
           </div>
 
           <div className="pt-3 border-t border-white/10 space-y-2">

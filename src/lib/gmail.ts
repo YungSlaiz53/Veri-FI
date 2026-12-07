@@ -21,6 +21,20 @@ export function clearGmailAccessToken(): void {
   cachedGmailAccessToken = null;
 }
 
+export function createBasicGoogleSignInProvider(loginHint?: string): GoogleAuthProvider {
+  const provider = new GoogleAuthProvider();
+  provider.addScope('email');
+  provider.addScope('profile');
+  const params: Record<string, string> = {
+    prompt: 'select_account',
+  };
+  if (loginHint && loginHint.trim()) {
+    params.login_hint = loginHint.trim();
+  }
+  provider.setCustomParameters(params);
+  return provider;
+}
+
 export function createGmailGoogleProvider(loginHint?: string): GoogleAuthProvider {
   const provider = new GoogleAuthProvider();
   for (const scope of GMAIL_SCOPES) {

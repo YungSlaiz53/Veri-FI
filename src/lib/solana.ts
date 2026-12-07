@@ -6,6 +6,7 @@ import {
   Transaction,
 } from '@solana/web3.js';
 import bs58 from 'bs58';
+import { formatWalletExtensionError } from '../utils/walletErrors';
 
 export type WalletProviderName = 'Phantom' | 'Solflare';
 
@@ -102,12 +103,18 @@ export async function connectExternalWallet(name: WalletProviderName): Promise<{
       `${name} browser extension was not detected. Install ${name} and switch to Solana Devnet to connect your private wallet.`
     );
   }
-  const resp = await provider.connect();
-  const pubkey = resp?.publicKey?.toBase58?.() || provider.publicKey?.toBase58?.();
-  if (!pubkey) {
-    throw new Error(`${name} did not return a public key.`);
+  try {
+    const resp = await provider.connect();
+    const pubkey = resp?.publicKey?.toBase58?.() || provider.publicKey?.toBase58?.();
+    if (!pubkey) {
+      throw new Error(
+        `${name} has no active account yet. Open your ${name} extension, create or unlock a Solana account on Devnet, and try again.`
+      );
+    }
+    return { pubkey, provider: name };
+  } catch (err) {
+    throw new Error(formatWalletExtensionError(err, name));
   }
-  return { pubkey, provider: name };
 }
 
 export async function disconnectExternalWallet(name: WalletProviderName): Promise<void> {
@@ -128,12 +135,16 @@ export async function signOwnershipMessage(
   const nonce = Math.random().toString(36).slice(2, 10);
   const message = `Veri-Fi Wallet Ownership Verification\nWallet: ${pubkey}\nCluster: Solana Devnet\nNonce: ${nonce}`;
   const encoded = new TextEncoder().encode(message);
-  const signed = await provider.signMessage(encoded, 'utf8');
-  const sigBytes = signed instanceof Uint8Array ? signed : signed.signature;
-  return {
-    message,
-    signatureBase58: bs58.encode(sigBytes),
-  };
+  try {
+    const signed = await provider.signMessage(encoded, 'utf8');
+    const sigBytes = signed instanceof Uint8Array ? signed : signed.signature;
+    return {
+      message,
+      signatureBase58: bs58.encode(sigBytes),
+    };
+  } catch (err) {
+    throw new Error(formatWalletExtensionError(err, name));
+  }
 }
 
 export async function sendDevnetDepositTx(
@@ -170,14 +181,18 @@ export async function sendDevnetDepositTx(
     })
   );
 
-  if (provider.signAndSendTransaction) {
-    const res = await provider.signAndSendTransaction(tx);
-    return res.signature;
-  }
-  if (provider.signTransaction) {
-    const signedTx = await provider.signTransaction(tx);
-    const serialized = await signedTx.serialize();
-    return await connection.sendRawTransaction(serialized);
+  try {
+    if (provider.signAndSendTransaction) {
+      const res = await provider.signAndSendTransaction(tx);
+      return res.signature;
+    }
+    if (provider.signTransaction) {
+      const signedTx = await provider.signTransaction(tx);
+      const serialized = await signedTx.serialize();
+      return await connection.sendRawTransaction(serialized);
+    }
+  } catch (err) {
+    throw new Error(formatWalletExtensionError(err, name));
   }
   throw new Error(`${name} provider does not support transaction signing.`);
 }

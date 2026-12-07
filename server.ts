@@ -22,7 +22,7 @@ import {
   generateDemoVeriBotReply,
 } from './src/utils/simulatedSolanaAdapter';
 import { DEMO_SPORTS_FIXTURES } from './src/lib/seedData';
-import { LocalAuthStore } from './src/utils/localAuthStore';
+import { LocalAuthStore, SessionTokenAuthority } from './src/utils/localAuthStore';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -47,15 +47,14 @@ if (publicConfig.demoMode) {
 // Server-side idempotency & replay protection stores
 const processedTxSignatures = new Set<string>();
 const processedIdempotencyKeys = new Set<string>();
-const rateLimitMap = new Map<string, { count: number; resetAt: number }>();
-
 function rateLimit(maxRequests = 90, windowMs = 60_000) {
+  const bucketMap = new Map<string, { count: number; resetAt: number }>();
   return (req: Request, res: Response, next: NextFunction) => {
     const ip = req.ip || req.socket.remoteAddress || 'unknown';
     const now = Date.now();
-    const record = rateLimitMap.get(ip);
+    const record = bucketMap.get(ip);
     if (!record || now > record.resetAt) {
-      rateLimitMap.set(ip, { count: 1, resetAt: now + windowMs });
+      bucketMap.set(ip, { count: 1, resetAt: now + windowMs });
       return next();
     }
     if (record.count >= maxRequests) {
@@ -160,10 +159,18 @@ async function startServer() {
     });
   });
 
-  // --- App-Level Gmail + Password Auth Fallback (when Firebase Console Email/Password is disabled) ---
+  // --- App-Level Gmail + Password & RFC 6238 Authenticator (TOTP) Auth ---
   const localAuthStore = new LocalAuthStore(
     path.join(os.tmpdir(), 'verifi_app_local_accounts.json')
   );
+  const sessionAuthority = new SessionTokenAuthority(process.env.AUTH_SESSION_SECRET);
+
+  function extractBearerSession(req: Request): { uid: string; gmail: string } | null {
+    const authHeader = req.headers.authorization;
+    if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
+    const token = authHeader.slice(7).trim();
+    return sessionAuthority.verify(token);
+  }
 
   const localRegisterSchema = z.object({
     name: z.string().min(2).max(64),
@@ -188,10 +195,12 @@ async function startServer() {
     if (!result.ok) {
       return res.status(result.status).json({ error: result.error });
     }
+    const sessionToken = sessionAuthority.issue(result.account.uid, result.account.gmail);
     return res.json({
       ok: true,
       mode: 'app_local_auth',
       account: result.account,
+      sessionToken,
     });
   });
 
@@ -204,11 +213,182 @@ async function startServer() {
     if (!result.ok) {
       return res.status(result.status).json({ error: result.error });
     }
+    const sessionToken = sessionAuthority.issue(result.account.uid, result.account.gmail);
     return res.json({
       ok: true,
       mode: 'app_local_auth',
       account: result.account,
+      sessionToken,
     });
+  });
+
+  app.get('/api/auth/local/me', (req, res) => {
+    const session = extractBearerSession(req);
+    if (!session) {
+      return res.status(401).json({ error: 'Authentication required.' });
+    }
+    const account = localAuthStore.getAccountByUid(session.uid);
+    if (!account) {
+      return res.status(404).json({ error: 'Account not found.' });
+    }
+    return res.json({ ok: true, account });
+  });
+
+  app.post('/api/auth/local/password', rateLimit(15, 60_000), (req, res) => {
+    const session = extractBearerSession(req);
+    if (!session) {
+      return res.status(401).json({ error: 'Sign in again to verify your session before changing your password.' });
+    }
+    const parsed = z.object({ newPassword: z.string().min(6).max(128) }).safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: 'Password must be between 6 and 128 characters.' });
+    }
+    const result = localAuthStore.updatePasswordByUid(session.uid, parsed.data.newPassword);
+    if (!result.ok) {
+      return res.status(result.status).json({ error: result.error });
+    }
+    return res.json({ ok: true });
+  });
+
+  app.get('/api/auth/authenticator/status', rateLimit(30, 60_000), (req, res) => {
+    const gmail = typeof req.query.gmail === 'string' ? req.query.gmail : '';
+    const status = localAuthStore.getAuthenticatorStatus(gmail);
+    if (!status.ok) {
+      return res.status(status.status).json({ error: status.error });
+    }
+    return res.json(status);
+  });
+
+  app.post('/api/auth/authenticator/begin-register', rateLimit(20, 60_000), (req, res) => {
+    const parsed = localRegisterSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: 'Please complete all required registration fields.' });
+    }
+    const result = localAuthStore.beginAuthenticatorRegistration(parsed.data);
+    if (!result.ok) {
+      return res.status(result.status).json({ error: result.error });
+    }
+    return res.json(result);
+  });
+
+  app.post('/api/auth/authenticator/complete-register', rateLimit(20, 60_000), (req, res) => {
+    const parsed = z
+      .object({
+        enrollmentToken: z.string().min(16).max(128),
+        code: z.string().min(6).max(12),
+      })
+      .safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: 'Enter the 6-digit authenticator verification code.' });
+    }
+    const result = localAuthStore.completeAuthenticatorRegistration(
+      parsed.data.enrollmentToken,
+      parsed.data.code
+    );
+    if (!result.ok) {
+      return res.status(result.status).json({ error: result.error });
+    }
+    const sessionToken = sessionAuthority.issue(result.account.uid, result.account.gmail);
+    return res.json({
+      ok: true,
+      mode: 'app_authenticator',
+      account: result.account,
+      sessionToken,
+    });
+  });
+
+  app.post('/api/auth/authenticator/login', rateLimit(15, 60_000), (req, res) => {
+    const parsed = z
+      .object({
+        gmail: z.string().email().max(254),
+        code: z.string().min(6).max(12),
+      })
+      .safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: 'Enter a valid Gmail and 6-digit authenticator code.' });
+    }
+    const result = localAuthStore.loginWithAuthenticator(parsed.data.gmail, parsed.data.code);
+    if (!result.ok) {
+      return res.status(result.status).json({ error: result.error });
+    }
+    const sessionToken = sessionAuthority.issue(result.account.uid, result.account.gmail);
+    return res.json({
+      ok: true,
+      mode: 'app_authenticator',
+      account: result.account,
+      sessionToken,
+    });
+  });
+
+  app.post('/api/auth/authenticator/link-password-account', rateLimit(15, 60_000), (req, res) => {
+    const parsed = localLoginSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: 'Enter your Gmail and password to link Veri-Fi Authenticator.' });
+    }
+    const result = localAuthStore.beginAuthenticatorSetupForPasswordAccount(
+      parsed.data.gmail,
+      parsed.data.password
+    );
+    if (!result.ok) {
+      return res.status(result.status).json({ error: result.error });
+    }
+    const sessionToken = sessionAuthority.issue(result.account.uid, result.account.gmail);
+    return res.json({
+      ok: true,
+      account: result.account,
+      sessionToken,
+      secretGrouped: result.secretGrouped,
+      otpauthUri: result.otpauthUri,
+    });
+  });
+
+  app.post('/api/auth/authenticator/setup', rateLimit(20, 60_000), (req, res) => {
+    const session = extractBearerSession(req);
+    if (!session) {
+      return res.status(401).json({ error: 'Sign in with your Gmail & password or Authenticator first.' });
+    }
+    const result = localAuthStore.beginAuthenticatorSetupByUid(session.uid);
+    if (!result.ok) {
+      return res.status(result.status).json({ error: result.error });
+    }
+    return res.json(result);
+  });
+
+  app.post('/api/auth/authenticator/confirm', rateLimit(20, 60_000), (req, res) => {
+    const session = extractBearerSession(req);
+    if (!session) {
+      return res.status(401).json({ error: 'Authentication required to activate Authenticator.' });
+    }
+    const parsed = z.object({ code: z.string().min(6).max(12) }).safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: 'Enter the 6-digit authenticator verification code.' });
+    }
+    const result = localAuthStore.confirmAuthenticatorSetupByUid(session.uid, parsed.data.code);
+    if (!result.ok) {
+      return res.status(result.status).json({ error: result.error });
+    }
+    return res.json({ ok: true, account: result.account });
+  });
+
+  app.post('/api/auth/authenticator/disable', rateLimit(15, 60_000), (req, res) => {
+    const session = extractBearerSession(req);
+    if (!session) {
+      return res.status(401).json({ error: 'Authentication required to disable Authenticator.' });
+    }
+    const parsed = z
+      .object({
+        code: z.string().min(6).max(12).optional(),
+        password: z.string().min(6).max(128).optional(),
+      })
+      .safeParse(req.body);
+    if (!parsed.success || (!parsed.data.code && !parsed.data.password)) {
+      return res.status(400).json({ error: 'Provide your current 6-digit code or password.' });
+    }
+    const result = localAuthStore.disableAuthenticatorByUid(session.uid, parsed.data);
+    if (!result.ok) {
+      return res.status(result.status).json({ error: result.error });
+    }
+    return res.json({ ok: true, account: result.account });
   });
 
   // --- Solana Devnet RPC & Escrow Helpers (with Simulated Adapter Fallback) ---

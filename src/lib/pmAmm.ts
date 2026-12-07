@@ -23,6 +23,7 @@ import {
   resolveSafeDevnetRpcUrl,
   type WalletProviderName,
 } from './solana';
+import { formatWalletExtensionError } from '../utils/walletErrors';
 
 function readPmAmmEnv(viteKey: string, serverKey: string): string {
   try {
@@ -680,15 +681,19 @@ async function signAndSendWithProvider(
     await tx.partialSign(...extraSigners);
   }
   let signature: string;
-  if (provider.signAndSendTransaction) {
-    const res = await provider.signAndSendTransaction(tx);
-    signature = res.signature;
-  } else if (provider.signTransaction) {
-    const signedTx = await provider.signTransaction(tx);
-    const serialized = await signedTx.serialize();
-    signature = await connection.sendRawTransaction(serialized);
-  } else {
-    throw new Error(`${providerName} provider does not support transaction signing.`);
+  try {
+    if (provider.signAndSendTransaction) {
+      const res = await provider.signAndSendTransaction(tx);
+      signature = res.signature;
+    } else if (provider.signTransaction) {
+      const signedTx = await provider.signTransaction(tx);
+      const serialized = await signedTx.serialize();
+      signature = await connection.sendRawTransaction(serialized);
+    } else {
+      throw new Error(`${providerName} provider does not support transaction signing.`);
+    }
+  } catch (err) {
+    throw new Error(formatWalletExtensionError(err, providerName));
   }
   await connection.confirmTransaction(signature, 'confirmed');
   return signature;
