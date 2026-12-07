@@ -9,18 +9,43 @@ interface BotTurn {
 }
 
 export function VeriBotDrawer() {
-  const { veriBotOpen, setVeriBotOpen, veriBotContextChallenge, activeTab } = useVeriFi();
+  const {
+    veriBotOpen,
+    setVeriBotOpen,
+    veriBotContextChallenge,
+    activeTab,
+    markets,
+    selectedMarketId,
+    marketComments,
+    userStatsByUid,
+    currentUser,
+    runtimeConfig,
+  } = useVeriFi();
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
+  const [offlineModeDetected, setOfflineModeDetected] = useState(false);
   const [turns, setTurns] = useState<BotTurn[]>([
     {
       id: 'init',
       role: 'assistant',
-      text: 'Hello, I am VeriBot. Ask me about Veri-Fi prediction markets, PREDICT pm-AMM pricing on Solana Devnet, market resolution rules & disputes, or the P2P Challenge Arena. I never ask for private keys and cannot move funds or decide outcomes.',
+      text: 'Hello, I am VeriBot. Ask me about CrowdCall ("Call First, Reveal Later"), PREDICT pm-AMM pricing on Solana Devnet, market resolution rules & discussions, or crafting verifiable Challenge Someone rules. I never ask for private keys and cannot move funds or decide outcomes.',
     },
   ]);
 
   if (!veriBotOpen) return null;
+
+  const isDemoOffline =
+    offlineModeDetected || (runtimeConfig ? !runtimeConfig.services.geminiAi.configured : false);
+
+  const activeMarket = markets.find((m) => m.id === selectedMarketId) ?? markets[0];
+  const myStats = userStatsByUid[currentUser.uid];
+  const discussionSnippet = activeMarket
+    ? marketComments
+        .filter((c) => c.marketId === activeMarket.id && c.moderationStatus !== 'hidden')
+        .slice(0, 3)
+        .map((c) => `${c.authorUsername} (${c.sideStance || 'NEUTRAL'}): ${c.body}`)
+        .join(' | ')
+    : undefined;
 
   const askVeriBot = async (questionText: string) => {
     const q = questionText.trim();
@@ -43,6 +68,13 @@ export function VeriBotDrawer() {
             challengeCategory: veriBotContextChallenge?.category,
             challengeRules: veriBotContextChallenge?.rules,
             challengeStatus: veriBotContextChallenge?.status,
+            marketTitle: activeMarket?.title,
+            pmAmmYesPct: activeMarket
+              ? Math.round(activeMarket.yesProbability * 1000) / 10
+              : undefined,
+            userAccuracyPct: myStats?.accuracyPct ?? null,
+            userResolvedCount: myStats?.resolvedPredictions ?? 0,
+            discussionSnippet: discussionSnippet || undefined,
           },
         }),
       });
@@ -57,6 +89,9 @@ export function VeriBotDrawer() {
           },
         ]);
       } else {
+        if (json.isSimulated || json.mode === 'demo_offline') {
+          setOfflineModeDetected(true);
+        }
         setTurns((prev) => [
           ...prev,
           { id: `a_${Date.now()}`, role: 'assistant', text: json.reply },
@@ -89,8 +124,15 @@ export function VeriBotDrawer() {
             <Bot className="w-4 h-4 text-violet-300" />
           </div>
           <div>
-            <h2 className="text-sm font-semibold text-white">VeriBot Assistant</h2>
-            <p className="text-[11px] text-slate-400">Guidance & Evidence Helper</p>
+            <h2 className="text-sm font-semibold text-white flex items-center gap-2">
+              <span>VeriBot Assistant</span>
+              {isDemoOffline && (
+                <span className="px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/30 text-[10px] font-semibold text-amber-300">
+                  DEMO / OFFLINE
+                </span>
+              )}
+            </h2>
+            <p className="text-[11px] text-slate-400">CrowdCall, pm-AMM &amp; Rules Helper</p>
           </div>
         </div>
         <button
@@ -105,14 +147,22 @@ export function VeriBotDrawer() {
 
       <div className="px-5 py-2.5 bg-amber-500/10 border-b border-amber-500/20 flex items-center gap-2 text-[11px] text-amber-200">
         <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
-        <span>VeriBot cannot access keys, move SOL, or authorize outcomes.</span>
+        <span>
+          {isDemoOffline
+            ? 'GEMINI_API_KEY not configured — responding in Demo / Offline mode. Never shares keys or moves funds.'
+            : 'VeriBot cannot access keys, move SOL, or authorize outcomes.'}
+        </span>
       </div>
 
-      {veriBotContextChallenge && (
+      {veriBotContextChallenge ? (
         <div className="px-5 py-2.5 bg-[#07080D] border-b border-white/10 text-xs text-slate-300">
-          Context: <span className="text-white font-medium">{veriBotContextChallenge.title}</span>
+          Challenge Context: <span className="text-white font-medium">{veriBotContextChallenge.title}</span>
         </div>
-      )}
+      ) : activeMarket ? (
+        <div className="px-5 py-2.5 bg-[#07080D] border-b border-white/10 text-xs text-slate-300 truncate">
+          Market Context: <span className="text-white font-medium">{activeMarket.title}</span>
+        </div>
+      ) : null}
 
       <div className="flex-1 p-5 space-y-3 overflow-y-auto">
         {turns.map((t) => (
@@ -132,9 +182,10 @@ export function VeriBotDrawer() {
 
       <div className="px-5 pb-3 flex flex-wrap gap-1.5">
         {[
+          'How does Call First, Reveal Later work?',
+          'Summarize the active market discussion',
           'Explain Gaussian pm-AMM pricing',
-          'How are markets resolved & disputed?',
-          'How does Challenge Arena escrow work?',
+          'Help write clear Challenge Someone rules',
         ].map((prompt) => (
           <button
             key={prompt}

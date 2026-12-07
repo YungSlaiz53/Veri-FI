@@ -28,7 +28,48 @@ declare global {
   }
 }
 
-export const DEVNET_RPC_URL = 'https://api.devnet.solana.com';
+function readClientEnv(key: string): string {
+  try {
+    const metaEnv = (import.meta as unknown as { env?: Record<string, string | undefined> }).env;
+    return (metaEnv?.[key] || '').trim();
+  } catch {
+    return '';
+  }
+}
+
+// Never fall back to hardcoded mainnet URLs or invented program addresses.
+// Only populated if explicitly configured via VITE_SOLANA_RPC_URL or runtime /api/config/status.
+export const DEVNET_RPC_URL = readClientEnv('VITE_SOLANA_RPC_URL');
+
+export function resolveSafeDevnetRpcUrl(overrideRpcUrl?: string | null): string {
+  const candidate = (overrideRpcUrl || DEVNET_RPC_URL || '').trim();
+  if (!candidate) {
+    throw new Error(
+      'Solana Devnet RPC URL (SOLANA_RPC_URL) is not configured. Veri-Fi is running with the Simulated Solana Adapter.'
+    );
+  }
+  if (candidate.toLowerCase().includes('mainnet')) {
+    throw new Error('Mainnet RPC URLs are blocked. Veri-Fi operates on Solana Devnet only.');
+  }
+  return candidate;
+}
+
+export function isSimulatedIdentifier(value?: string | null): boolean {
+  if (!value) return true;
+  const v = value.trim();
+  return (
+    v.startsWith('sim_') ||
+    v.startsWith('SIM_') ||
+    v.startsWith('SIMULATED') ||
+    v === 'SIMULATED_DEMO_WALLET'
+  );
+}
+
+export function isSafeExplorerTarget(value?: string | null): boolean {
+  if (!value) return false;
+  if (isSimulatedIdentifier(value)) return false;
+  return /^[1-9A-HJ-NP-Za-km-z]{32,128}$/.test(value.trim());
+}
 
 export function getWalletProvider(name: WalletProviderName): InjectedSolanaProvider | null {
   if (typeof window === 'undefined') return null;
@@ -99,13 +140,20 @@ export async function sendDevnetDepositTx(
   name: WalletProviderName,
   fromPubkeyStr: string,
   toTreasuryPubkeyStr: string,
-  amountSol: number
+  amountSol: number,
+  rpcUrl?: string | null
 ): Promise<string> {
   const provider = getWalletProvider(name);
   if (!provider) {
     throw new Error(`${name} wallet extension is not connected.`);
   }
-  const connection = new Connection(DEVNET_RPC_URL, 'confirmed');
+  if (!toTreasuryPubkeyStr || isSimulatedIdentifier(toTreasuryPubkeyStr)) {
+    throw new Error(
+      'VERIFI_TREASURY_PUBKEY is not configured for live Devnet deposits. Use the Simulated Demo Balance in DEMO MODE.'
+    );
+  }
+  const safeRpcUrl = resolveSafeDevnetRpcUrl(rpcUrl);
+  const connection = new Connection(safeRpcUrl, 'confirmed');
   const fromPubkey = new PublicKey(fromPubkeyStr);
   const toPubkey = new PublicKey(toTreasuryPubkeyStr);
   const lamports = Math.round(amountSol * LAMPORTS_PER_SOL);
@@ -135,10 +183,12 @@ export async function sendDevnetDepositTx(
 }
 
 export function getExplorerTxUrl(signature: string): string {
+  if (!isSafeExplorerTarget(signature)) return '';
   return `https://explorer.solana.com/tx/${signature}?cluster=devnet`;
 }
 
 export function getExplorerAddressUrl(address: string): string {
+  if (!isSafeExplorerTarget(address)) return '';
   return `https://explorer.solana.com/address/${address}?cluster=devnet`;
 }
 

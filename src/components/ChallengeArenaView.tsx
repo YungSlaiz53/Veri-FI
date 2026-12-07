@@ -14,10 +14,10 @@ export function ChallengeArenaView({
     <div className="space-y-6">
       <div className="rounded-2xl bg-[#0D101B] border border-white/10 p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div className="space-y-1">
-          <p className="text-xs font-semibold text-violet-300">Secondary Feature · Peer-to-Peer Escrow</p>
-          <h1 className="text-xl font-bold text-white">Challenge Arena</h1>
+          <p className="text-xs font-semibold text-violet-300">Challenge Arena · Peer-to-Peer Escrow</p>
+          <h1 className="text-xl font-bold text-white">Challenge Someone</h1>
           <p className="text-xs text-slate-400">
-            Create 1-on-1 social challenges across Sports, Location, Truth or Dare, Movie Predictions, and Custom (Other) rules, share challenge invite links, and settle via App Wallet escrow.
+            Challenge friends directly or post open challenges across Sports, Chess, Coding, Skill, Fitness, General Knowledge, Location, Truth or Dare, Movie Predictions, and Custom rules.
           </p>
         </div>
 

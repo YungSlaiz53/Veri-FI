@@ -1,47 +1,98 @@
+import { useMemo, useState } from 'react';
 import { MessageSquare, Trophy, UserCheck, UserPlus } from 'lucide-react';
 import { useVeriFi } from '../lib/store';
-import { formatMicroUnits } from '../utils/pmAmmMath';
+import type { LeaderboardTabId } from '../types/verifi';
+import { MIN_LEADERBOARD_RESOLVED_SAMPLE, rankLeaderboardEntries } from '../utils/reputationMath';
+
+const LEADERBOARD_TABS: Array<{ id: LeaderboardTabId; label: string; subtitle: string }> = [
+  {
+    id: 'accuracy',
+    label: 'Best Prediction Accuracy',
+    subtitle: `Ranked strictly by verified CrowdCall outcomes (min ${MIN_LEADERBOARD_RESOLVED_SAMPLE} resolved predictions for full qualification).`,
+  },
+  {
+    id: 'sports',
+    label: 'Best Sports Predictors',
+    subtitle: 'Accuracy across resolved Sports CrowdCall prediction markets.',
+  },
+  {
+    id: 'analysts',
+    label: 'Best Market Analysts',
+    subtitle: 'Weighted blend of CrowdCall accuracy, resolved sample depth, and total independent predictions.',
+  },
+  {
+    id: 'challenges',
+    label: 'Most Successful Challenge Participants',
+    subtitle: 'Direct P2P Challenge Someone wins & win rate — kept strictly separate from prediction accuracy.',
+  },
+  {
+    id: 'contributors',
+    label: 'Community Contributors',
+    subtitle: 'Active discussion contributors, thoughtful prediction rationales, and community participation.',
+  },
+];
 
 export function LeaderboardView() {
   const {
     users,
     currentUser,
-    marketTrades,
+    markets,
+    crowdCallPredictions,
+    marketComments,
     toggleFollowUser,
     startConversationWith,
     setActiveTab,
   } = useVeriFi();
 
-  // Compute verified session trade stats per user UID
-  const tradeStatsByUid: Record<string, { trades: number; volumeMicro: number }> = {};
-  marketTrades.forEach((t) => {
-    if (!tradeStatsByUid[t.traderUid]) {
-      tradeStatsByUid[t.traderUid] = { trades: 0, volumeMicro: 0 };
-    }
-    tradeStatsByUid[t.traderUid].trades += 1;
-    tradeStatsByUid[t.traderUid].volumeMicro += t.collateralAmountRaw;
-  });
+  const [activeBoard, setActiveBoard] = useState<LeaderboardTabId>('accuracy');
 
-  const rankedUsers = [...users]
-    .filter((u) => u.status === 'active')
-    .sort((a, b) => {
-      const aVol = tradeStatsByUid[a.uid]?.volumeMicro || 0;
-      const bVol = tradeStatsByUid[b.uid]?.volumeMicro || 0;
-      if (bVol !== aVol) return bVol - aVol;
-      if (b.wins !== a.wins) return b.wins - a.wins;
-      return b.completedChallenges - a.completedChallenges;
-    });
+  const allUsers = useMemo(() => {
+    const map = new Map(users.map((u) => [u.uid, u]));
+    if (!map.has(currentUser.uid)) map.set(currentUser.uid, currentUser);
+    return Array.from(map.values());
+  }, [users, currentUser]);
+
+  const rankedEntries = useMemo(
+    () =>
+      rankLeaderboardEntries({
+        tab: activeBoard,
+        users: allUsers,
+        predictions: crowdCallPredictions,
+        markets,
+        comments: marketComments,
+      }),
+    [activeBoard, allUsers, crowdCallPredictions, markets, marketComments]
+  );
+
+  const tabMeta = LEADERBOARD_TABS.find((t) => t.id === activeBoard)!;
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold text-white flex items-center gap-2.5">
-          <Trophy className="w-6 h-6 text-amber-400" />
-          Predictors &amp; Challengers Leaderboard
-        </h1>
-        <p className="text-xs text-slate-400 mt-1">
-          Transparent rankings derived exclusively from verified Solana Devnet pm-AMM session trades and recorded P2P Challenge Arena outcomes.
-        </p>
+      <div className="space-y-3">
+        <div>
+          <h1 className="text-2xl font-bold text-white flex items-center gap-2.5">
+            <Trophy className="w-6 h-6 text-amber-400" />
+            Reputation &amp; Accuracy Leaderboards
+          </h1>
+          <p className="text-xs text-slate-400 mt-1">{tabMeta.subtitle}</p>
+        </div>
+
+        <div className="flex flex-wrap gap-1.5">
+          {LEADERBOARD_TABS.map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              onClick={() => setActiveBoard(t.id)}
+              className={`px-3.5 py-2 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap ${
+                activeBoard === t.id
+                  ? 'bg-violet-600 text-white'
+                  : 'bg-[#0D101B] border border-white/10 text-slate-300 hover:text-white'
+              }`}
+            >
+              {t.label}
+            </button>
+          ))}
+        </div>
       </div>
 
       <div className="rounded-2xl bg-[#0D101B] border border-white/10 overflow-hidden">
@@ -51,21 +102,37 @@ export function LeaderboardView() {
               <tr>
                 <th className="py-3.5 px-6 font-medium">Rank</th>
                 <th className="py-3.5 px-4 font-medium">Predictor</th>
-                <th className="py-3.5 px-4 font-medium text-right">pm-AMM Trades</th>
-                <th className="py-3.5 px-4 font-medium text-right">Devnet Volume</th>
-                <th className="py-3.5 px-4 font-medium text-right">Arena Record</th>
-                <th className="py-3.5 px-4 font-medium text-right">Win Rate</th>
+                {activeBoard === 'challenges' ? (
+                  <>
+                    <th className="py-3.5 px-4 font-medium text-right">Challenge Record</th>
+                    <th className="py-3.5 px-4 font-medium text-right">Completed</th>
+                    <th className="py-3.5 px-4 font-medium text-right">Challenge Win %</th>
+                  </>
+                ) : activeBoard === 'sports' ? (
+                  <>
+                    <th className="py-3.5 px-4 font-medium text-right">Sports Resolved</th>
+                    <th className="py-3.5 px-4 font-medium text-right">Sports Accuracy</th>
+                    <th className="py-3.5 px-4 font-medium text-right">Overall Calls</th>
+                  </>
+                ) : activeBoard === 'contributors' ? (
+                  <>
+                    <th className="py-3.5 px-4 font-medium text-right">Contributor Score</th>
+                    <th className="py-3.5 px-4 font-medium text-right">Total CrowdCalls</th>
+                    <th className="py-3.5 px-4 font-medium text-right">Accuracy</th>
+                  </>
+                ) : (
+                  <>
+                    <th className="py-3.5 px-4 font-medium text-right">Resolved Sample</th>
+                    <th className="py-3.5 px-4 font-medium text-right">CrowdCall Accuracy</th>
+                    <th className="py-3.5 px-4 font-medium text-right">Avg Confidence</th>
+                  </>
+                )}
                 <th className="py-3.5 px-6 font-medium text-right">Connect</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-white/10">
-              {rankedUsers.map((u, idx) => {
-                const stats = tradeStatsByUid[u.uid] || { trades: 0, volumeMicro: 0 };
-                const totalDecisions = u.wins + u.losses;
-                const winRate =
-                  u.showStats && totalDecisions > 0
-                    ? `${Math.round((u.wins / totalDecisions) * 100)}%`
-                    : '—';
+              {rankedEntries.map((entry, idx) => {
+                const { user: u, stats } = entry;
                 const primaryLabel = u.nickname?.trim() || u.displayName;
                 const isSelf = u.uid === currentUser.uid;
                 const isFollowing = currentUser.followingIds.includes(u.uid);
@@ -92,18 +159,64 @@ export function LeaderboardView() {
                         </div>
                       </div>
                     </td>
-                    <td className="py-3.5 px-4 text-right font-mono-tabular text-slate-200">
-                      {stats.trades}
-                    </td>
-                    <td className="py-3.5 px-4 text-right font-mono-tabular text-sky-300">
-                      {formatMicroUnits(stats.volumeMicro, 2)} USDC
-                    </td>
-                    <td className="py-3.5 px-4 text-right font-mono-tabular text-slate-200">
-                      {u.showStats ? `${u.wins}W / ${u.losses}L` : 'Private'}
-                    </td>
-                    <td className="py-3.5 px-4 text-right font-mono-tabular text-emerald-300 font-semibold">
-                      {winRate}
-                    </td>
+
+                    {activeBoard === 'challenges' ? (
+                      <>
+                        <td className="py-3.5 px-4 text-right font-mono-tabular text-slate-200">
+                          {u.showStats || isSelf ? `${u.wins}W / ${u.losses}L` : 'Private'}
+                        </td>
+                        <td className="py-3.5 px-4 text-right font-mono-tabular text-slate-300">
+                          {u.completedChallenges}
+                        </td>
+                        <td className="py-3.5 px-4 text-right font-mono-tabular text-violet-300 font-semibold">
+                          {u.showStats || isSelf ? `${entry.challengeWinRatePct}%` : '—'}
+                        </td>
+                      </>
+                    ) : activeBoard === 'sports' ? (
+                      <>
+                        <td className="py-3.5 px-4 text-right font-mono-tabular text-slate-200">
+                          {entry.categoryCorrectCount}/{entry.categoryResolvedCount}
+                        </td>
+                        <td className="py-3.5 px-4 text-right font-mono-tabular text-emerald-300 font-semibold">
+                          {entry.categoryAccuracyPct !== null ? `${entry.categoryAccuracyPct}%` : '—'}
+                        </td>
+                        <td className="py-3.5 px-4 text-right font-mono-tabular text-slate-300">
+                          {stats.totalPredictions}
+                        </td>
+                      </>
+                    ) : activeBoard === 'contributors' ? (
+                      <>
+                        <td className="py-3.5 px-4 text-right font-mono-tabular text-sky-300 font-semibold">
+                          {stats.contributorScore} pts
+                        </td>
+                        <td className="py-3.5 px-4 text-right font-mono-tabular text-slate-200">
+                          {stats.totalPredictions}
+                        </td>
+                        <td className="py-3.5 px-4 text-right font-mono-tabular text-emerald-300">
+                          {stats.accuracyPct !== null
+                            ? `${stats.accuracyPct}% (${stats.correctPredictions}/${stats.resolvedPredictions})`
+                            : '—'}
+                        </td>
+                      </>
+                    ) : (
+                      <>
+                        <td className="py-3.5 px-4 text-right font-mono-tabular text-slate-200">
+                          {stats.correctPredictions}/{stats.resolvedPredictions}
+                          {!stats.meetsMinSample && (
+                            <span className="text-[11px] text-amber-300 ml-1">
+                              (Sample &lt; {MIN_LEADERBOARD_RESOLVED_SAMPLE})
+                            </span>
+                          )}
+                        </td>
+                        <td className="py-3.5 px-4 text-right font-mono-tabular text-emerald-300 font-semibold">
+                          {stats.accuracyPct !== null ? `${stats.accuracyPct}%` : '—'}
+                        </td>
+                        <td className="py-3.5 px-4 text-right font-mono-tabular text-sky-300">
+                          {stats.totalPredictions > 0 ? `${stats.avgConfidencePct}%` : '—'}
+                        </td>
+                      </>
+                    )}
+
                     <td className="py-3.5 px-6 text-right">
                       {!isSelf && (
                         <div className="inline-flex items-center gap-1.5">

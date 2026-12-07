@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { AlertTriangle, ExternalLink, ShieldCheck, Wallet } from 'lucide-react';
 import { useVeriFi } from '../lib/store';
 import type { PredictionCategoryId, ResolverRole } from '../types/verifi';
@@ -8,43 +8,86 @@ import {
   PREDICTION_CATEGORIES,
 } from '../utils/pmAmmMath';
 import { formatSol } from '../utils/escrowLogic';
-import { DEVNET_USDC_MINT, DEVNET_USDG_MINT } from '../lib/pmAmm';
 
 export function CreateMarketView() {
   const {
     currentUser,
     walletTokenBalances,
+    simulatedWallet,
+    devnetInfo,
+    isSimulatedMode,
+    approvedSources,
     createPredictionMarket,
     setActiveTab,
   } = useVeriFi();
+
+  const canUseOnChainPmAmm = Boolean(
+    !isSimulatedMode &&
+      devnetInfo.pmAmmConfigured &&
+      devnetInfo.rpcConfigured &&
+      currentUser.connectedSolanaPubkey &&
+      devnetInfo.usdcMint
+  );
 
   const defaultClose = new Date(Date.now() + 7 * 86400_000).toISOString().slice(0, 16);
 
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   const [category, setCategory] = useState<PredictionCategoryId>('crypto');
+  const [imageUrl, setImageUrl] = useState('');
+  const [openingLocal, setOpeningLocal] = useState('');
   const [closingLocal, setClosingLocal] = useState(defaultClose);
+  const [resolutionDeadlineLocal, setResolutionDeadlineLocal] = useState('');
   const [resolutionRules, setResolutionRules] = useState('');
+  const [approvedSourceId, setApprovedSourceId] = useState('');
   const [evidenceSource, setEvidenceSource] = useState('');
   const [resolverRole, setResolverRole] = useState<ResolverRole>('market_creator_authority');
   const [disputeWindowHours, setDisputeWindowHours] = useState('24');
-  const [collateralMint, setCollateralMint] = useState(DEVNET_USDC_MINT);
+  const [collateralMint, setCollateralMint] = useState(
+    canUseOnChainPmAmm && devnetInfo.usdcMint ? devnetInfo.usdcMint : 'SIM_DEMO_USDC'
+  );
+
+  useEffect(() => {
+    if (canUseOnChainPmAmm && devnetInfo.usdcMint && collateralMint === 'SIM_DEMO_USDC') {
+      setCollateralMint(devnetInfo.usdcMint);
+    } else if (!canUseOnChainPmAmm && collateralMint !== 'SIM_DEMO_USDC') {
+      setCollateralMint('SIM_DEMO_USDC');
+    }
+  }, [canUseOnChainPmAmm, devnetInfo.usdcMint]);
   const [initialLiquidity, setInitialLiquidity] = useState('10');
   const [initialProbPct, setInitialProbPct] = useState('50');
   const [feeBps, setFeeBps] = useState('100');
   const [isDynamic, setIsDynamic] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
+  const activeSources = approvedSources.filter((s) => s.active);
+
+  const handleApprovedSourcePick = (srcId: string) => {
+    setApprovedSourceId(srcId);
+    const found = activeSources.find((s) => s.id === srcId);
+    if (found && !evidenceSource.trim()) {
+      setEvidenceSource(found.domain.startsWith('http') ? found.domain : `https://${found.domain}`);
+    }
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setSubmitting(true);
+    const chosenSrc = activeSources.find((s) => s.id === approvedSourceId);
     await createPredictionMarket({
       title,
       description,
       category,
+      imageUrl: imageUrl.trim() || undefined,
+      openingTimeIso: openingLocal ? new Date(openingLocal).toISOString() : undefined,
       closingTimeIso: new Date(closingLocal).toISOString(),
+      resolutionDeadlineIso: resolutionDeadlineLocal
+        ? new Date(resolutionDeadlineLocal).toISOString()
+        : undefined,
       resolutionRules,
       evidenceSource,
+      approvedSourceId: chosenSrc?.id,
+      approvedSourceLabel: chosenSrc?.name,
       resolverRole,
       disputeWindowHours: Number(disputeWindowHours),
       collateralMint,
@@ -61,7 +104,9 @@ export function CreateMarketView() {
       <div>
         <h1 className="text-2xl font-bold text-white">Create Prediction Market</h1>
         <p className="text-xs text-slate-400 mt-1">
-          Deploy a real PREDICT Gaussian pm-AMM market & liquidity pool on Solana Devnet with disclosed resolution rules and evidence sources.
+          {canUseOnChainPmAmm
+            ? 'Deploy a real PREDICT Gaussian pm-AMM market & liquidity pool on Solana Devnet with disclosed resolution rules and evidence sources.'
+            : 'DEMO MODE: Create a simulated Gaussian pm-AMM market seeded with DEMO USDC liquidity without requiring external Solana Devnet keys.'}
         </p>
       </div>
 
@@ -70,40 +115,46 @@ export function CreateMarketView() {
         <div className="space-y-1">
           <p className="text-xs font-semibold text-sky-300 flex items-center gap-1.5">
             <Wallet className="w-4 h-4" />
-            On-Chain Deployment Wallet (Solana Devnet)
+            {canUseOnChainPmAmm
+              ? 'On-Chain Deployment Wallet (Solana Devnet)'
+              : 'Simulated Demo Deployment Wallet (DEMO MODE)'}
           </p>
-          {currentUser.connectedSolanaPubkey ? (
+          {canUseOnChainPmAmm && currentUser.connectedSolanaPubkey ? (
             <p className="text-xs text-slate-300 font-mono-tabular">
               {currentUser.walletProvider}: {currentUser.connectedSolanaPubkey.slice(0, 8)}...{' '}
               · {walletTokenBalances ? `${formatSol(walletTokenBalances.solLamports, 3)} SOL` : '...'}{' '}
               · {walletTokenBalances ? `${formatMicroUnits(walletTokenBalances.usdcRaw, 2)} USDC` : '...'}
             </p>
           ) : (
-            <p className="text-xs text-amber-300">
-              Connect Phantom or Solflare on Solana Devnet with SOL (~0.03 SOL rent) and Devnet USDC before deploying.
+            <p className="text-xs text-amber-200">
+              Available simulated balance:{' '}
+              <span className="font-mono-tabular font-semibold text-amber-300">
+                {formatMicroUnits(simulatedWallet.usdcRaw, 2)} DEMO USDC
+              </span>
+              . Markets created here are tagged <span className="font-semibold">DEMO</span> and settled by the simulated adapter.
             </p>
           )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
-          <a
-            href="https://faucet.circle.com/"
-            target="_blank"
-            rel="noreferrer"
-            className="px-3 py-1.5 rounded-lg bg-[#07080D] border border-white/15 text-xs text-sky-300 hover:text-sky-200 inline-flex items-center gap-1"
-          >
-            Circle Devnet USDC Faucet
-            <ExternalLink className="w-3 h-3" />
-          </a>
-          {!currentUser.connectedSolanaPubkey && (
-            <button
-              type="button"
-              onClick={() => setActiveTab('wallet')}
-              className="px-3.5 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 text-xs font-semibold text-white"
+          {devnetInfo.pmAmmConfigured && (
+            <a
+              href="https://faucet.circle.com/"
+              target="_blank"
+              rel="noreferrer"
+              className="px-3 py-1.5 rounded-lg bg-[#07080D] border border-white/15 text-xs text-sky-300 hover:text-sky-200 inline-flex items-center gap-1"
             >
-              Connect Wallet
-            </button>
+              Circle Devnet USDC Faucet
+              <ExternalLink className="w-3 h-3" />
+            </a>
           )}
+          <button
+            type="button"
+            onClick={() => setActiveTab('wallet')}
+            className="px-3.5 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 text-xs font-semibold text-white"
+          >
+            {currentUser.connectedSolanaPubkey ? 'Wallet & Adapter' : 'Connect Wallet'}
+          </button>
         </div>
       </div>
 
@@ -147,6 +198,19 @@ export function CreateMarketView() {
           </div>
 
           <div>
+            <label htmlFor="pm-open" className="block text-xs text-slate-300 mb-1.5">
+              Opening Time <span className="text-slate-500">(optional)</span>
+            </label>
+            <input
+              id="pm-open"
+              type="datetime-local"
+              value={openingLocal}
+              onChange={(e) => setOpeningLocal(e.target.value)}
+              className="w-full px-3.5 py-2.5 rounded-xl bg-[#07080D] border border-white/15 text-sm text-white font-mono-tabular"
+            />
+          </div>
+
+          <div>
             <label htmlFor="pm-close" className="block text-xs text-slate-300 mb-1.5">
               Closing / Resolution Eligibility Time
             </label>
@@ -157,6 +221,33 @@ export function CreateMarketView() {
               value={closingLocal}
               onChange={(e) => setClosingLocal(e.target.value)}
               className="w-full px-3.5 py-2.5 rounded-xl bg-[#07080D] border border-white/15 text-sm text-white font-mono-tabular"
+            />
+          </div>
+
+          <div>
+            <label htmlFor="pm-res-deadline" className="block text-xs text-slate-300 mb-1.5">
+              Final Resolution Deadline <span className="text-slate-500">(optional)</span>
+            </label>
+            <input
+              id="pm-res-deadline"
+              type="datetime-local"
+              value={resolutionDeadlineLocal}
+              onChange={(e) => setResolutionDeadlineLocal(e.target.value)}
+              className="w-full px-3.5 py-2.5 rounded-xl bg-[#07080D] border border-white/15 text-sm text-white font-mono-tabular"
+            />
+          </div>
+
+          <div>
+            <label htmlFor="pm-image-url" className="block text-xs text-slate-300 mb-1.5">
+              Cover Image URL <span className="text-slate-500">(optional)</span>
+            </label>
+            <input
+              id="pm-image-url"
+              type="text"
+              value={imageUrl}
+              onChange={(e) => setImageUrl(e.target.value)}
+              placeholder="https://... or /src/assets/images/..."
+              className="w-full px-3.5 py-2.5 rounded-xl bg-[#07080D] border border-white/15 text-sm text-white"
             />
           </div>
         </div>
@@ -172,7 +263,7 @@ export function CreateMarketView() {
 
         <div>
           <label htmlFor="pm-desc" className="block text-xs text-slate-300 mb-1.5">
-            Event Context & Scope
+            Event Context &amp; Scope
           </label>
           <textarea
             id="pm-desc"
@@ -199,8 +290,16 @@ export function CreateMarketView() {
                 onChange={(e) => setCollateralMint(e.target.value)}
                 className="w-full px-3 py-2.5 rounded-xl bg-[#07080D] border border-white/15 text-xs text-white"
               >
-                <option value={DEVNET_USDC_MINT}>Circle Devnet USDC (SPL)</option>
-                <option value={DEVNET_USDG_MINT}>Devnet USDG (Token-2022)</option>
+                {canUseOnChainPmAmm && devnetInfo.usdcMint ? (
+                  <>
+                    <option value={devnetInfo.usdcMint}>Circle Devnet USDC (SPL)</option>
+                    {devnetInfo.usdgMint && (
+                      <option value={devnetInfo.usdgMint}>Devnet USDG (Token-2022)</option>
+                    )}
+                  </>
+                ) : (
+                  <option value="SIM_DEMO_USDC">Simulated DEMO USDC (Demo Adapter)</option>
+                )}
               </select>
             </div>
             <div>
@@ -285,8 +384,26 @@ export function CreateMarketView() {
             />
           </div>
 
-          <div className="grid sm:grid-cols-3 gap-4">
-            <div className="sm:col-span-2">
+          <div className="grid sm:grid-cols-3 gap-4 items-end">
+            <div>
+              <label htmlFor="pm-approved-src" className="block text-xs text-slate-300 mb-1.5">
+                Approved Source Preset <span className="text-slate-500">(optional)</span>
+              </label>
+              <select
+                id="pm-approved-src"
+                value={approvedSourceId}
+                onChange={(e) => handleApprovedSourcePick(e.target.value)}
+                className="w-full px-3.5 py-2.5 rounded-xl bg-[#07080D] border border-white/15 text-sm text-white"
+              >
+                <option value="">Custom source URL</option>
+                {activeSources.map((src) => (
+                  <option key={src.id} value={src.id}>
+                    {src.name} ({src.domain})
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
               <label htmlFor="pm-source" className="block text-xs text-slate-300 mb-1.5">
                 Authoritative Evidence Source URL / Feed
               </label>
@@ -356,7 +473,13 @@ export function CreateMarketView() {
             disabled={submitting}
             className="px-5 py-2.5 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-xs font-semibold text-white"
           >
-            {submitting ? 'Awaiting Wallet Signature...' : 'Deploy Market & Seed Liquidity'}
+            {submitting
+              ? canUseOnChainPmAmm
+                ? 'Awaiting Wallet Signature...'
+                : 'Creating Simulated Market...'
+              : canUseOnChainPmAmm
+              ? 'Deploy Market & Seed Liquidity'
+              : 'Create Simulated Market (DEMO)'}
           </button>
         </div>
       </form>

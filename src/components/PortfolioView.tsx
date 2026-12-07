@@ -8,7 +8,7 @@ import {
 import { useVeriFi } from '../lib/store';
 import { formatMicroUnits, formatPredictionCategory } from '../utils/pmAmmMath';
 import { formatSol } from '../utils/escrowLogic';
-import { shortenAddress } from '../lib/solana';
+import { isSafeExplorerTarget, shortenAddress } from '../lib/solana';
 
 export function PortfolioView() {
   const {
@@ -17,6 +17,8 @@ export function PortfolioView() {
     userPositions,
     marketTrades,
     walletTokenBalances,
+    simulatedWallet,
+    isSimulatedMode,
     refreshWalletBalances,
     refreshOnChainMarkets,
     redeemPredictionMarket,
@@ -67,7 +69,9 @@ export function PortfolioView() {
         <div>
           <h1 className="text-2xl font-bold text-white">Prediction Portfolio</h1>
           <p className="text-xs text-slate-400 mt-1">
-            Live SPL / Token-2022 outcome token holdings, Devnet collateral balances, and winning share redemptions.
+            {isSimulatedMode
+              ? 'Simulated outcome token holdings (DEMO), DEMO USDC collateral balance, and simulated redemptions.'
+              : 'Live SPL / Token-2022 outcome token holdings, Devnet collateral balances, and winning share redemptions.'}
           </p>
         </div>
 
@@ -91,8 +95,8 @@ export function PortfolioView() {
         </div>
       </div>
 
-      {/* Devnet Wallet Balance & Position Summary */}
-      {!currentUser.connectedSolanaPubkey ? (
+      {/* Wallet Balance & Position Summary */}
+      {!isSimulatedMode && !currentUser.connectedSolanaPubkey ? (
         <div className="rounded-2xl bg-[#0D101B] border border-sky-500/30 p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="space-y-1">
             <h2 className="text-base font-semibold text-white flex items-center gap-2">
@@ -114,36 +118,51 @@ export function PortfolioView() {
       ) : (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
           <div className="rounded-2xl bg-[#0D101B] border border-white/10 p-5 space-y-1">
-            <p className="text-xs text-slate-400">Circle Devnet USDC</p>
-            <p className="text-xl font-bold text-white font-mono-tabular">
-              {walletTokenBalances ? `${formatMicroUnits(walletTokenBalances.usdcRaw, 2)} USDC` : 'Syncing...'}
+            <p className="text-xs text-slate-400">
+              {isSimulatedMode ? 'Simulated Demo USDC' : 'Circle Devnet USDC'}
             </p>
-            <a
-              href="https://faucet.circle.com/"
-              target="_blank"
-              rel="noreferrer"
-              className="text-xs text-sky-400 hover:text-sky-300 inline-flex items-center gap-1"
-            >
-              Circle USDC Faucet
-              <ExternalLink className="w-3 h-3" />
-            </a>
+            <p className="text-xl font-bold text-white font-mono-tabular">
+              {!isSimulatedMode && walletTokenBalances
+                ? `${formatMicroUnits(walletTokenBalances.usdcRaw, 2)} USDC`
+                : `${formatMicroUnits(simulatedWallet.usdcRaw, 2)} DEMO USDC`}
+            </p>
+            {isSimulatedMode ? (
+              <span className="inline-block px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/30 text-[10px] font-semibold text-amber-300">
+                SIMULATED BALANCE
+              </span>
+            ) : (
+              <a
+                href="https://faucet.circle.com/"
+                target="_blank"
+                rel="noreferrer"
+                className="text-xs text-sky-400 hover:text-sky-300 inline-flex items-center gap-1"
+              >
+                Circle USDC Faucet
+                <ExternalLink className="w-3 h-3" />
+              </a>
+            )}
           </div>
 
           <div className="rounded-2xl bg-[#0D101B] border border-white/10 p-5 space-y-1">
-            <p className="text-xs text-slate-400">Devnet SOL &amp; USDG</p>
+            <p className="text-xs text-slate-400">
+              {isSimulatedMode ? 'Simulated Demo SOL' : 'Devnet SOL & USDG'}
+            </p>
             <p className="text-xl font-bold text-white font-mono-tabular">
-              {walletTokenBalances ? `${formatSol(walletTokenBalances.solLamports, 3)} SOL` : 'Syncing...'}
+              {!isSimulatedMode && walletTokenBalances
+                ? `${formatSol(walletTokenBalances.solLamports, 3)} SOL`
+                : `${formatSol(simulatedWallet.solLamports, 3)} DEMO SOL`}
             </p>
             <p className="text-xs text-slate-400 font-mono-tabular">
-              USDG: {walletTokenBalances ? formatMicroUnits(walletTokenBalances.usdgRaw, 2) : '—'} ·{' '}
-              {shortenAddress(currentUser.connectedSolanaPubkey, 4)}
+              {!isSimulatedMode && currentUser.connectedSolanaPubkey
+                ? `USDG: ${walletTokenBalances ? formatMicroUnits(walletTokenBalances.usdgRaw, 2) : '—'} · ${shortenAddress(currentUser.connectedSolanaPubkey, 4)}`
+                : 'Offline-safe demo adapter'}
             </p>
           </div>
 
           <div className="rounded-2xl bg-[#0D101B] border border-white/10 p-5 space-y-1">
             <p className="text-xs text-slate-400">Open Position Mark Value</p>
             <p className="text-xl font-bold text-emerald-300 font-mono-tabular">
-              {formatMicroUnits(estimatedOpenValueMicro, 2)} USDC
+              {formatMicroUnits(estimatedOpenValueMicro, 2)} {isSimulatedMode ? 'DEMO USDC' : 'USDC'}
             </p>
             <p className="text-xs text-slate-400 font-mono-tabular">
               {openPositions.length} active market{openPositions.length === 1 ? '' : 's'}
@@ -156,7 +175,7 @@ export function PortfolioView() {
               {redeemablePositions.length} Market{redeemablePositions.length === 1 ? '' : 's'}
             </p>
             <p className="text-xs text-slate-400">
-              1 winning share = 1.00 collateral on-chain
+              1 winning share = 1.00 {isSimulatedMode ? 'DEMO USDC' : 'collateral'}
             </p>
           </div>
         </div>
@@ -205,7 +224,14 @@ export function PortfolioView() {
                   return (
                     <tr key={m.id} className="hover:bg-white/[0.02]">
                       <td className="py-3.5 px-6">
-                        <p className="font-medium text-white">{m.title}</p>
+                        <p className="font-medium text-white flex items-center gap-1.5">
+                          {(m.isDemoData || m.executionMode === 'simulated') && (
+                            <span className="px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/30 text-[10px] font-semibold text-amber-300 shrink-0">
+                              DEMO
+                            </span>
+                          )}
+                          <span>{m.title}</span>
+                        </p>
                         <p className="text-slate-400">
                           #{m.onChainMarketId} · {formatPredictionCategory(m.category)}
                         </p>
@@ -290,14 +316,21 @@ export function PortfolioView() {
                     >
                       Inspect
                     </button>
-                    {currentUser.connectedSolanaPubkey && winningRaw > 0 && (
+                    {winningRaw > 0 &&
+                      (isSimulatedMode ||
+                        m.executionMode === 'simulated' ||
+                        Boolean(currentUser.connectedSolanaPubkey)) && (
                       <button
                         type="button"
                         disabled={redeemingMarketId === m.id}
                         onClick={() => void handleRedeem(m.id)}
                         className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-xs font-semibold text-white"
                       >
-                        {redeemingMarketId === m.id ? 'Redeeming...' : 'Claim Winnings'}
+                        {redeemingMarketId === m.id
+                          ? 'Redeeming...'
+                          : m.executionMode === 'simulated' || isSimulatedMode
+                          ? 'Claim Simulated Winnings'
+                          : 'Claim Winnings'}
                       </button>
                     )}
                   </div>
@@ -308,16 +341,16 @@ export function PortfolioView() {
         )}
       </section>
 
-      {/* Verified On-Chain Trade History */}
+      {/* Prediction Market Trade History */}
       <section className="rounded-2xl bg-[#0D101B] border border-white/10 overflow-hidden">
         <div className="px-6 py-4 border-b border-white/10 flex items-center justify-between">
-          <h2 className="text-base font-semibold text-white">Verified On-Chain Trade History</h2>
-          <span className="text-xs text-slate-400 font-mono-tabular">{marketTrades.length} confirmed</span>
+          <h2 className="text-base font-semibold text-white">Prediction Market Trade History</h2>
+          <span className="text-xs text-slate-400 font-mono-tabular">{marketTrades.length} entries</span>
         </div>
 
         {marketTrades.length === 0 ? (
           <div className="p-6 text-xs text-slate-400">
-            Confirmed buy, sell, market creation, and redemption transactions signed by your wallet will appear here with Solana Explorer Devnet links.
+            Trade, market creation, and redemption activity appears here clearly tagged as SIMULATED (Demo Mode) or Devnet Confirmed.
           </div>
         ) : (
           <div className="overflow-x-auto">
@@ -329,38 +362,47 @@ export function PortfolioView() {
                   <th className="py-3 px-4 font-medium text-right">Collateral</th>
                   <th className="py-3 px-4 font-medium text-right">Shares</th>
                   <th className="py-3 px-4 font-medium text-right">Fee</th>
-                  <th className="py-3 px-6 font-medium text-right">Explorer</th>
+                  <th className="py-3 px-6 font-medium text-right">Status / Explorer</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-white/10">
-                {marketTrades.map((t) => (
-                  <tr key={t.id} className="hover:bg-white/[0.02]">
-                    <td className="py-3 px-6 font-semibold text-white uppercase">
-                      {t.action.replace('_', ' ')}
-                    </td>
-                    <td className="py-3 px-4 text-slate-300 max-w-xs truncate">{t.marketTitle}</td>
-                    <td className="py-3 px-4 text-right font-mono-tabular text-white">
-                      {formatMicroUnits(t.collateralAmountRaw, 2)} USDC
-                    </td>
-                    <td className="py-3 px-4 text-right font-mono-tabular text-slate-200">
-                      {formatMicroUnits(t.sharesAmountRaw, 2)}
-                    </td>
-                    <td className="py-3 px-4 text-right font-mono-tabular text-amber-300">
-                      {formatMicroUnits(t.feeAmountRaw, 4)}
-                    </td>
-                    <td className="py-3 px-6 text-right">
-                      <a
-                        href={t.explorerUrl}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="inline-flex items-center gap-1 text-sky-400 hover:text-sky-300"
-                      >
-                        Devnet Tx
-                        <ExternalLink className="w-3 h-3" />
-                      </a>
-                    </td>
-                  </tr>
-                ))}
+                {marketTrades.map((t) => {
+                  const isSim = Boolean(t.isSimulated || t.status === 'simulated' || !t.explorerUrl);
+                  return (
+                    <tr key={t.id} className="hover:bg-white/[0.02]">
+                      <td className="py-3 px-6 font-semibold text-white uppercase">
+                        {t.action.replace('_', ' ')}
+                      </td>
+                      <td className="py-3 px-4 text-slate-300 max-w-xs truncate">{t.marketTitle}</td>
+                      <td className="py-3 px-4 text-right font-mono-tabular text-white">
+                        {formatMicroUnits(t.collateralAmountRaw, 2)} {isSim ? 'DEMO USDC' : 'USDC'}
+                      </td>
+                      <td className="py-3 px-4 text-right font-mono-tabular text-slate-200">
+                        {formatMicroUnits(t.sharesAmountRaw, 2)}
+                      </td>
+                      <td className="py-3 px-4 text-right font-mono-tabular text-amber-300">
+                        {formatMicroUnits(t.feeAmountRaw, 4)}
+                      </td>
+                      <td className="py-3 px-6 text-right">
+                        {!isSim && t.explorerUrl && isSafeExplorerTarget(t.explorerUrl) ? (
+                          <a
+                            href={t.explorerUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex items-center gap-1 text-sky-400 hover:text-sky-300"
+                          >
+                            Devnet Tx
+                            <ExternalLink className="w-3 h-3" />
+                          </a>
+                        ) : (
+                          <span className="inline-flex items-center px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/30 text-[10px] font-semibold text-amber-300">
+                            SIMULATED
+                          </span>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>

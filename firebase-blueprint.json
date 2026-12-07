@@ -86,7 +86,10 @@
         "creatorUsername": { "type": "string", "minLength": 1, "maxLength": 32 },
         "opponentId": { "type": "string", "maxLength": 128 },
         "opponentUsername": { "type": "string", "maxLength": 32 },
-        "category": { "type": "string", "enum": ["sports", "location", "truth_or_dare", "movie_predictions", "other"] },
+        "invitedUid": { "type": "string", "maxLength": 128 },
+        "invitedUsername": { "type": "string", "maxLength": 32 },
+        "hasDeadline": { "type": "boolean" },
+        "category": { "type": "string", "enum": ["sports", "location", "truth_or_dare", "movie_predictions", "chess_games", "coding", "skill", "fitness", "general_knowledge", "other"] },
         "title": { "type": "string", "minLength": 3, "maxLength": 140 },
         "description": { "type": "string", "minLength": 5, "maxLength": 1200 },
         "challengeType": { "type": "string", "minLength": 2, "maxLength": 64 },
@@ -141,10 +144,15 @@
         "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "conversationId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "senderId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "kind": { "type": "string", "enum": ["text", "image", "voice", "challenge_invite", "challenge_status", "evidence"] },
+        "kind": { "type": "string", "enum": ["text", "image", "voice", "challenge_invite", "challenge_status", "evidence", "prediction_card", "market_share"] },
         "body": { "type": "string", "minLength": 1, "maxLength": 2000 },
         "mediaUrl": { "type": "string", "maxLength": 512 },
         "challengeId": { "type": "string", "maxLength": 128 },
+        "marketId": { "type": "string", "maxLength": 128 },
+        "marketTitle": { "type": "string", "maxLength": 200 },
+        "predictionId": { "type": "string", "maxLength": 160 },
+        "predictionSide": { "type": "string", "enum": ["YES", "NO"] },
+        "predictionConfidence": { "type": "integer" },
         "readBy": { "type": "array" },
         "reported": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" }
@@ -224,7 +232,13 @@
         "title": { "type": "string", "minLength": 6, "maxLength": 128 },
         "description": { "type": "string", "minLength": 10, "maxLength": 1500 },
         "category": { "type": "string", "enum": ["sports", "crypto", "technology", "entertainment", "politics", "community"] },
+        "imageUrl": { "type": "string", "maxLength": 512 },
+        "openingTime": { "type": "string", "format": "date-time" },
         "closingTime": { "type": "string", "format": "date-time" },
+        "resolutionDeadline": { "type": "string", "format": "date-time" },
+        "approvedSourceId": { "type": "string", "maxLength": 64 },
+        "approvedSourceLabel": { "type": "string", "maxLength": 128 },
+        "featured": { "type": "boolean" },
         "resolutionRules": { "type": "string", "minLength": 10, "maxLength": 1500 },
         "evidenceSource": { "type": "string", "minLength": 5, "maxLength": 300 },
         "resolverRole": { "type": "string", "enum": ["market_creator_authority", "designated_oracle_verifier", "community_dispute_panel"] },
@@ -265,7 +279,7 @@
     },
     "MarketComment": {
       "title": "MarketComment",
-      "description": "Community commentary attached to a prediction market.",
+      "description": "Community commentary, threaded replies, and abuse-moderation metadata attached to a prediction market.",
       "type": "object",
       "properties": {
         "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -275,6 +289,11 @@
         "authorNickname": { "type": "string", "maxLength": 32 },
         "sideStance": { "type": "string", "enum": ["YES", "NO", "NEUTRAL"] },
         "body": { "type": "string", "minLength": 2, "maxLength": 1000 },
+        "parentCommentId": { "type": "string", "maxLength": 128 },
+        "reported": { "type": "boolean" },
+        "reportReason": { "type": "string", "maxLength": 300 },
+        "reportedByUid": { "type": "string", "maxLength": 128 },
+        "moderationStatus": { "type": "string", "enum": ["visible", "flagged", "hidden"] },
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "marketId", "authorUid", "authorUsername", "body", "createdAt"]
@@ -317,6 +336,63 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "marketId", "onChainMarketId", "actorUid", "actorLabel", "actorRole", "action", "details", "createdAt"]
+    },
+    "CrowdCallPrediction": {
+      "title": "CrowdCallPrediction",
+      "description": "Server-timestamped CrowdCall social prediction preserving immutable originalSide/originalConfidence and separate stance versions.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 160, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "marketId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "marketTitle": { "type": "string", "minLength": 3, "maxLength": 200 },
+        "marketCategory": { "type": "string", "enum": ["sports", "crypto", "technology", "entertainment", "politics", "community"] },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "username": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "nickname": { "type": "string", "maxLength": 64 },
+        "userAvatarUrl": { "type": "string", "maxLength": 512 },
+        "originalSide": { "type": "string", "enum": ["YES", "NO"] },
+        "originalConfidence": { "type": "integer" },
+        "currentSide": { "type": "string", "enum": ["YES", "NO"] },
+        "currentConfidence": { "type": "integer" },
+        "rationale": { "type": "string", "maxLength": 500 },
+        "visibility": { "type": "string", "enum": ["public", "group"] },
+        "groupId": { "type": "string", "maxLength": 128 },
+        "groupName": { "type": "string", "maxLength": 80 },
+        "versions": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "marketId", "marketTitle", "marketCategory", "userId", "username", "originalSide", "originalConfidence", "currentSide", "currentConfidence", "visibility", "versions", "createdAt", "updatedAt"]
+    },
+    "PredictionGroup": {
+      "title": "PredictionGroup",
+      "description": "Public or private invite-only prediction group header.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 3, "maxLength": 80 },
+        "description": { "type": "string", "minLength": 5, "maxLength": 400 },
+        "category": { "type": "string", "enum": ["all", "sports", "crypto", "technology", "entertainment", "politics", "community"] },
+        "privacy": { "type": "string", "enum": ["public", "private"] },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUsername": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "memberCount": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "description", "category", "privacy", "ownerUid", "ownerUsername", "memberCount", "createdAt", "updatedAt"]
+    },
+    "PredictionGroupMember": {
+      "title": "PredictionGroupMember",
+      "description": "Subcollection membership record gating private group prediction visibility.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "username": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "role": { "type": "string", "enum": ["owner", "member"] },
+        "joinedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "username", "role", "joinedAt"]
     }
   },
   "firestore": {
@@ -387,6 +463,18 @@
     "/app_settings/{settingId}": {
       "schema": { "$ref": "#/entities/AppSettings" },
       "description": "Platform fee and Solana Devnet configuration."
+    },
+    "/crowdcall_predictions/{predictionId}": {
+      "schema": { "$ref": "#/entities/CrowdCallPrediction" },
+      "description": "Immutable-origin CrowdCall social predictions with versioned stance updates."
+    },
+    "/prediction_groups/{groupId}": {
+      "schema": { "$ref": "#/entities/PredictionGroup" },
+      "description": "Public and private prediction communities."
+    },
+    "/prediction_groups/{groupId}/members/{memberUid}": {
+      "schema": { "$ref": "#/entities/PredictionGroupMember" },
+      "description": "Membership gate for prediction groups."
     }
   }
 }

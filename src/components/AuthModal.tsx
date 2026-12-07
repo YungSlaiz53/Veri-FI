@@ -8,6 +8,7 @@ import {
   validateAuthRegistrationInput,
   validateGmailAddress,
 } from '../utils/authConfig';
+import { GoogleSignInButton } from './GoogleSignInButton';
 
 interface AuthModalProps {
   initialMode?: 'signin' | 'register' | 'reset';
@@ -16,7 +17,7 @@ interface AuthModalProps {
 }
 
 export function AuthModal({ initialMode = 'register', isOpen, onClose }: AuthModalProps) {
-  const { registerWithEmail, loginWithEmail, requestPasswordReset } = useVeriFi();
+  const { registerWithEmail, loginWithEmail, requestPasswordReset, signInWithGoogle } = useVeriFi();
   const [mode, setMode] = useState<'register' | 'signin' | 'reset'>(initialMode);
   const [name, setName] = useState('');
   const [nickname, setNickname] = useState('');
@@ -42,6 +43,26 @@ export function AuthModal({ initialMode = 'register', isOpen, onClose }: AuthMod
   }, [isOpen, referralCode]);
 
   if (!isOpen) return null;
+
+  const handleGoogleAuth = async () => {
+    setErrorMsg(null);
+    setInfoMsg(null);
+    setSubmitting(true);
+    try {
+      await signInWithGoogle({
+        name: name.trim(),
+        nickname: nickname.trim(),
+        gmail: gmail.trim(),
+        referralCode: normalizeReferralCode(referralCode) || undefined,
+        location: location.trim() || 'GLOBAL',
+      });
+      onClose();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Google sign in failed.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -108,6 +129,10 @@ export function AuthModal({ initialMode = 'register', isOpen, onClose }: AuthMod
       setSubmitting(false);
     }
   };
+
+  const isEmailDisabledInConsole = Boolean(
+    errorMsg && errorMsg.toLowerCase().includes('disabled in firebase console')
+  );
 
   return (
     <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
@@ -179,8 +204,18 @@ export function AuthModal({ initialMode = 'register', isOpen, onClose }: AuthMod
           )}
 
           {errorMsg && (
-            <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-200 leading-relaxed">
-              {errorMsg}
+            <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-200 leading-relaxed space-y-2">
+              <p>{errorMsg}</p>
+              {isEmailDisabledInConsole && (
+                <button
+                  type="button"
+                  onClick={handleGoogleAuth}
+                  disabled={submitting}
+                  className="px-3 py-1.5 rounded-lg bg-white text-slate-900 font-semibold text-[11px] hover:bg-slate-100"
+                >
+                  Continue with Google &amp; Gmail instead
+                </button>
+              )}
             </div>
           )}
 
@@ -396,6 +431,24 @@ export function AuthModal({ initialMode = 'register', isOpen, onClose }: AuthMod
               ? 'Send Reset Email'
               : 'Sign In'}
           </button>
+
+          {mode !== 'reset' && (
+            <>
+              <div className="relative flex items-center py-0.5">
+                <div className="flex-grow border-t border-white/10" />
+                <span className="shrink mx-3 text-[11px] text-slate-400">
+                  or continue with Google &amp; Gmail
+                </span>
+                <div className="flex-grow border-t border-white/10" />
+              </div>
+
+              <GoogleSignInButton
+                onClick={handleGoogleAuth}
+                disabled={submitting}
+                label="Sign in with Google"
+              />
+            </>
+          )}
 
           {mode === 'reset' && (
             <button

@@ -122,3 +122,43 @@ test('referral points guard prevents self-referrals and duplicate milestone clai
     assert.equal(valid.points, 250);
   }
 });
+
+import { canRejectChallenge } from './escrowLogic';
+
+test('supports new challenge categories, optional deadlines, targeted invites, and decline/reject', () => {
+  const noDeadline = validateChallengeCreation({
+    category: 'coding',
+    title: 'Rust Binary Tree Speedrun',
+    description: 'Clean implementation with full unit tests.',
+    rules: 'Fastest verified passing run wins.',
+    stakeSol: 0.25,
+    availableLamports: 2 * LAMPORTS_PER_SOL,
+    hasDeadline: false,
+    invitedUid: 'user_b',
+    creatorUid: 'user_a',
+  });
+  assert.equal(noDeadline.ok, true);
+  if (noDeadline.ok) {
+    assert.equal(noDeadline.hasDeadline, false);
+    assert.equal(noDeadline.category, 'coding');
+  }
+
+  const targetedChallenge = {
+    status: 'Awaiting Acceptance' as const,
+    creatorId: 'user_a',
+    opponentId: undefined,
+    invitedUid: 'user_b',
+    stakeLamports: 0.25 * LAMPORTS_PER_SOL,
+    expiresAt: new Date(Date.now() - 10_000).toISOString(),
+    hasDeadline: false,
+  };
+
+  // Unauthorized third party cannot accept or reject
+  assert.equal(canAcceptChallenge(targetedChallenge, 'user_c', 5 * LAMPORTS_PER_SOL).ok, false);
+  assert.equal(canRejectChallenge(targetedChallenge, 'user_c').ok, false);
+
+  // Target invitee can accept (even if sentinel/no-deadline) or decline
+  assert.equal(canAcceptChallenge(targetedChallenge, 'user_b', 5 * LAMPORTS_PER_SOL).ok, true);
+  assert.equal(canRejectChallenge(targetedChallenge, 'user_b').ok, true);
+});
+

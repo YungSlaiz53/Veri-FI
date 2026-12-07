@@ -1,12 +1,15 @@
 import React, { useEffect, useState } from 'react';
-import { CheckCircle2, ShieldAlert } from 'lucide-react';
+import { BarChart3, CheckCircle2, ShieldAlert } from 'lucide-react';
 import { useVeriFi } from '../lib/store';
 import { formatLocationLabel, LOCATION_OPTIONS } from '../utils/authConfig';
+import { formatPredictionCategory } from '../utils/pmAmmMath';
 
 export function ProfileSettingsView({ mode }: { mode: 'profile' | 'settings' }) {
   const {
     currentUser,
     users,
+    userStatsByUid,
+    crowdCallPredictions,
     updateUserProfile,
     resendVerificationEmail,
     refreshEmailVerificationStatus,
@@ -14,7 +17,11 @@ export function ProfileSettingsView({ mode }: { mode: 'profile' | 'settings' }) 
     toggleBlockUser,
     requestAccountDeletion,
     setActiveTab,
+    openMarketDetail,
   } = useVeriFi();
+
+  const myStats = userStatsByUid[currentUser.uid];
+  const myCalls = crowdCallPredictions.filter((p) => p.userId === currentUser.uid);
 
   const [displayName, setDisplayName] = useState(currentUser.displayName);
   const [nickname, setNickname] = useState(currentUser.nickname || '');
@@ -88,7 +95,11 @@ export function ProfileSettingsView({ mode }: { mode: 'profile' | 'settings' }) 
               @{currentUser.username} · {formatLocationLabel(currentUser.jurisdictionCode)} · Joined {new Date(currentUser.joinedAt).toLocaleDateString()} · Referral: {currentUser.referralCode}
             </p>
             <p className="text-xs text-sky-300">
-              {currentUser.completedChallenges} completed · {currentUser.wins}W / {currentUser.losses}L · {currentUser.followingIds.length} following
+              Challenge Someone: {currentUser.completedChallenges} completed ({currentUser.wins}W / {currentUser.losses}L) · CrowdCall:{' '}
+              {myStats?.accuracyPct !== null && myStats?.accuracyPct !== undefined
+                ? `${myStats.accuracyPct}% accuracy`
+                : `${myStats?.totalPredictions ?? 0} calls`}{' '}
+              · {currentUser.followingIds.length} following
             </p>
           </div>
         </div>
@@ -100,6 +111,116 @@ export function ProfileSettingsView({ mode }: { mode: 'profile' | 'settings' }) 
           {currentUser.connectedSolanaPubkey ? 'Wallet Connected' : 'Connect Private Wallet'}
         </button>
       </div>
+
+      {/* CrowdCall Prediction Accuracy & History (Separate from Challenge Someone W/L) */}
+      <section className="rounded-2xl bg-[#0D101B] border border-white/10 p-6 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <BarChart3 className="w-4 h-4 text-sky-400" />
+            <h2 className="text-base font-semibold text-white">CrowdCall Accuracy &amp; Prediction Track Record</h2>
+          </div>
+          <button
+            type="button"
+            onClick={() => setActiveTab('crowdcall')}
+            className="text-xs text-sky-300 hover:text-sky-200 font-medium"
+          >
+            Open CrowdCall Hub
+          </button>
+        </div>
+
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+          <div className="rounded-xl bg-[#07080D] border border-white/10 p-3.5">
+            <p className="text-slate-400">Original Call Accuracy</p>
+            <p className="text-lg font-bold text-emerald-300 font-mono-tabular mt-1">
+              {myStats?.accuracyPct !== null && myStats?.accuracyPct !== undefined ? `${myStats.accuracyPct}%` : 'Pending'}
+            </p>
+          </div>
+          <div className="rounded-xl bg-[#07080D] border border-white/10 p-3.5">
+            <p className="text-slate-400">Correct / Resolved</p>
+            <p className="text-lg font-bold text-white font-mono-tabular mt-1">
+              {myStats?.correctPredictions ?? 0} / {myStats?.resolvedPredictions ?? 0}
+            </p>
+          </div>
+          <div className="rounded-xl bg-[#07080D] border border-white/10 p-3.5">
+            <p className="text-slate-400">Total CrowdCalls</p>
+            <p className="text-lg font-bold text-sky-300 font-mono-tabular mt-1">
+              {myStats?.totalPredictions ?? 0}
+            </p>
+          </div>
+          <div className="rounded-xl bg-[#07080D] border border-white/10 p-3.5">
+            <p className="text-slate-400">Avg Confidence</p>
+            <p className="text-lg font-bold text-violet-300 font-mono-tabular mt-1">
+              {myStats?.avgConfidencePct ?? 0}%
+            </p>
+          </div>
+        </div>
+
+        {myStats && myStats.categoryBreakdown.length > 0 && (
+          <div className="space-y-2">
+            <p className="text-[11px] uppercase tracking-wider text-slate-400 font-semibold">Category Accuracy Breakdown</p>
+            <div className="grid sm:grid-cols-3 gap-2 text-xs">
+              {myStats.categoryBreakdown.map((cat) => (
+                <div
+                  key={cat.category}
+                  className="rounded-xl bg-[#07080D] border border-white/10 px-3 py-2 flex items-center justify-between"
+                >
+                  <span className="text-slate-200">{formatPredictionCategory(cat.category)}</span>
+                  <span className="font-mono-tabular text-sky-300">
+                    {cat.accuracyPct !== null ? `${cat.accuracyPct}%` : 'Open'} ({cat.correct}/{cat.resolved})
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        <div className="space-y-2">
+          <p className="text-[11px] uppercase tracking-wider text-slate-400 font-semibold">Recent Original Calls</p>
+          {myCalls.length === 0 ? (
+            <p className="text-xs text-slate-400">
+              No CrowdCall predictions locked yet. Submit a blind call before consensus is revealed to start your verified track record.
+            </p>
+          ) : (
+            <div className="divide-y divide-white/10 rounded-xl bg-[#07080D] border border-white/10">
+              {myCalls.slice(0, 5).map((call) => {
+                const outcomePoint = myStats?.timeline.find((t) => t.marketId === call.marketId);
+                return (
+                  <div
+                    key={call.id}
+                    className="px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => openMarketDetail(call.marketId)}
+                      className="text-left font-medium text-white hover:text-sky-300 truncate max-w-md"
+                    >
+                      {call.marketTitle}
+                    </button>
+                    <div className="flex items-center gap-2 font-mono-tabular">
+                      <span
+                        className={`px-2 py-0.5 rounded font-semibold ${
+                          call.originalSide === 'YES'
+                            ? 'bg-emerald-500/15 text-emerald-300'
+                            : 'bg-rose-500/15 text-rose-300'
+                        }`}
+                      >
+                        {call.originalSide} · {call.originalConfidence}%
+                      </span>
+                      {outcomePoint ? (
+                        <span className={outcomePoint.isCorrect ? 'text-emerald-300' : 'text-rose-300'}>
+                          {outcomePoint.isCorrect ? 'Correct' : 'Missed'}
+                        </span>
+                      ) : (
+                        <span className="text-slate-400">Open</span>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </section>
 
       {/* Profile & Privacy Form */}
       <form

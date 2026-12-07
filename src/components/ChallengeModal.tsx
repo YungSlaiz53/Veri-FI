@@ -15,7 +15,7 @@ export function ChallengeModal({
   defaultCategory = 'sports',
   onClose,
 }: ChallengeModalProps) {
-  const { categories, wallet, createChallenge, pushToast } = useVeriFi();
+  const { users, currentUser, categories, wallet, createChallenge, setVeriBotOpen, pushToast } = useVeriFi();
   const [category, setCategory] = useState<ActiveCategoryId>(defaultCategory);
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
@@ -24,9 +24,13 @@ export function ChallengeModal({
   const [rules, setRules] = useState('');
   const [verificationMethod, setVerificationMethod] = useState<VerificationMethod>('sports_feed');
   const [expiresHours, setExpiresHours] = useState('48');
+  const [hasDeadline, setHasDeadline] = useState(true);
+  const [invitedUid, setInvitedUid] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [createdChallenge, setCreatedChallenge] = useState<Challenge | null>(null);
   const [copiedLink, setCopiedLink] = useState(false);
+
+  const inviteCandidates = users.filter((u) => u.uid !== currentUser.uid && u.status === 'active');
 
   const applyCategoryDefaults = (cat: ActiveCategoryId) => {
     setCategory(cat);
@@ -42,6 +46,21 @@ export function ChallengeModal({
     } else if (cat === 'movie_predictions') {
       setChallengeType('Character Fate (Entertainment)');
       setVerificationMethod('admin_official_outcome');
+    } else if (cat === 'chess_games') {
+      setChallengeType('Best of 3 Match');
+      setVerificationMethod('participant_evidence');
+    } else if (cat === 'coding') {
+      setChallengeType('Coding / Build Sprint');
+      setVerificationMethod('participant_evidence');
+    } else if (cat === 'skill') {
+      setChallengeType('1v1 Skill Duel');
+      setVerificationMethod('participant_evidence');
+    } else if (cat === 'fitness') {
+      setChallengeType('Timed Fitness Goal');
+      setVerificationMethod('participant_evidence');
+    } else if (cat === 'general_knowledge') {
+      setChallengeType('Trivia / Knowledge Call');
+      setVerificationMethod('participant_evidence');
     } else if (cat === 'other') {
       setChallengeType('Custom Challenge');
       setVerificationMethod('participant_evidence');
@@ -52,6 +71,8 @@ export function ChallengeModal({
     applyCategoryDefaults(defaultCategory);
     setCreatedChallenge(null);
     setCopiedLink(false);
+    setHasDeadline(true);
+    setInvitedUid('');
   }, [defaultCategory, isOpen]);
 
   if (!isOpen) return null;
@@ -65,7 +86,10 @@ export function ChallengeModal({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setSubmitting(true);
-    const expiresAt = new Date(Date.now() + Number(expiresHours || 48) * 3600_000).toISOString();
+    const expiresAt = hasDeadline
+      ? new Date(Date.now() + Number(expiresHours || 48) * 3600_000).toISOString()
+      : '2099-01-01T00:00:00.000Z';
+    const targetUser = inviteCandidates.find((u) => u.uid === invitedUid);
     const created = await createChallenge({
       category,
       title,
@@ -75,12 +99,17 @@ export function ChallengeModal({
       stakeSol: Number(stakeSol),
       verificationMethod,
       expiresAt,
+      hasDeadline,
+      invitedUid: targetUser?.uid,
+      invitedUsername: targetUser?.username,
     });
     setSubmitting(false);
     if (created) {
       setTitle('');
       setDescription('');
       setRules('');
+      setInvitedUid('');
+      setHasDeadline(true);
       setCreatedChallenge(created);
     }
   };
@@ -272,21 +301,49 @@ export function ChallengeModal({
             </div>
 
             <div>
-              <label htmlFor="chl-rules" className="block text-xs font-medium text-slate-300 mb-1">
-                Settlement Rules (locked once accepted)
-              </label>
+              <div className="flex items-center justify-between mb-1">
+                <label htmlFor="chl-rules" className="block text-xs font-medium text-slate-300">
+                  Winning Conditions &amp; Settlement Rules (locked once accepted)
+                </label>
+                <button
+                  type="button"
+                  onClick={() => setVeriBotOpen(true)}
+                  className="text-[11px] text-sky-400 hover:text-sky-300"
+                >
+                  Rules tip from VeriBot
+                </button>
+              </div>
               <textarea
                 id="chl-rules"
                 rows={2}
                 required
                 value={rules}
                 onChange={(e) => setRules(e.target.value)}
-                placeholder="Specify exact criteria, deadline, and what counts as valid proof..."
+                placeholder="Specify exact winning criteria, tie-breakers, and what counts as valid proof..."
                 className="w-full px-3.5 py-2.5 rounded-xl bg-[#07080D] border border-white/15 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-violet-500"
               />
             </div>
 
-            <div className="grid sm:grid-cols-2 gap-3">
+            <div>
+              <label htmlFor="chl-invite" className="block text-xs font-medium text-slate-300 mb-1">
+                Target Opponent (Optional Direct Invite)
+              </label>
+              <select
+                id="chl-invite"
+                value={invitedUid}
+                onChange={(e) => setInvitedUid(e.target.value)}
+                className="w-full px-3.5 py-2.5 rounded-xl bg-[#07080D] border border-white/15 text-sm text-white focus:outline-none focus:border-violet-500"
+              >
+                <option value="">Open Lobby (Anyone can accept via lobby or link)</option>
+                {inviteCandidates.map((u) => (
+                  <option key={u.uid} value={u.uid}>
+                    Invite {u.nickname || u.displayName} (@{u.username}) → Awaiting Acceptance
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="grid sm:grid-cols-2 gap-3 items-end">
               <div>
                 <label htmlFor="chl-verif" className="block text-xs font-medium text-slate-300 mb-1">
                   Outcome Verification Method
@@ -298,8 +355,8 @@ export function ChallengeModal({
                   className="w-full px-3.5 py-2.5 rounded-xl bg-[#07080D] border border-white/15 text-sm text-white focus:outline-none focus:border-violet-500"
                 >
                   <option value="sports_feed">Sports Results Feed</option>
-                  <option value="geolocation_evidence">Location Geolocation & Photo</option>
-                  <option value="participant_evidence">Participant Evidence & Review</option>
+                  <option value="geolocation_evidence">Location Geolocation &amp; Photo</option>
+                  <option value="participant_evidence">Participant Evidence &amp; Review</option>
                   <option value="admin_official_outcome">Admin Official Outcome</option>
                 </select>
               </div>
@@ -310,8 +367,9 @@ export function ChallengeModal({
                 <select
                   id="chl-exp"
                   value={expiresHours}
+                  disabled={!hasDeadline}
                   onChange={(e) => setExpiresHours(e.target.value)}
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-[#07080D] border border-white/15 text-sm text-white focus:outline-none focus:border-violet-500"
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-[#07080D] border border-white/15 text-sm text-white focus:outline-none focus:border-violet-500 disabled:opacity-45"
                 >
                   <option value="24">24 Hours</option>
                   <option value="48">48 Hours</option>
@@ -320,6 +378,16 @@ export function ChallengeModal({
                 </select>
               </div>
             </div>
+
+            <label className="flex items-center gap-2.5 text-xs text-slate-300 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={!hasDeadline}
+                onChange={(e) => setHasDeadline(!e.target.checked)}
+                className="rounded border-white/20 bg-[#07080D]"
+              />
+              <span>No fixed deadline (open-ended until accepted and verified)</span>
+            </label>
 
             <div className="pt-2 flex items-center justify-end gap-3 border-t border-white/10">
               <button

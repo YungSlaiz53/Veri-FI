@@ -8,6 +8,8 @@ export function SocialView() {
   const {
     users,
     currentUser,
+    userStatsByUid,
+    crowdCallPredictions,
     startConversationWith,
     setActiveTab,
     toggleBlockUser,
@@ -136,9 +138,15 @@ export function SocialView() {
 
                   <p className="text-xs text-slate-300 leading-relaxed line-clamp-2">{u.bio}</p>
 
-                  <div className="text-xs text-slate-400 pt-2 border-t border-white/10 flex items-center justify-between">
-                    <span>Completed: {u.completedChallenges}</span>
-                    <span>{u.showStats ? `${u.wins}W / ${u.losses}L` : 'Win/Loss Hidden'}</span>
+                  <div className="text-xs text-slate-400 pt-2 border-t border-white/10 flex items-center justify-between gap-2">
+                    <span>
+                      {u.showStats && userStatsByUid[u.uid]
+                        ? userStatsByUid[u.uid].accuracyPct !== null
+                          ? `Accuracy: ${userStatsByUid[u.uid].accuracyPct}% (${userStatsByUid[u.uid].correctPredictions}/${userStatsByUid[u.uid].resolvedPredictions})`
+                          : `${userStatsByUid[u.uid].totalPredictions} CrowdCalls`
+                        : 'Stats Private'}
+                    </span>
+                    <span>{u.showStats ? `${u.wins}W / ${u.losses}L Arena` : 'Arena Private'}</span>
                   </div>
                 </div>
 
@@ -228,20 +236,61 @@ export function SocialView() {
               </button>
             </div>
             <p className="text-sm text-slate-300">{previewUser.bio}</p>
-            <div className="grid grid-cols-2 gap-3 text-xs pt-3 border-t border-white/10">
+            <div className="grid grid-cols-3 gap-3 text-xs pt-3 border-t border-white/10">
               <div>
-                <p className="text-slate-400">Completed Challenges</p>
+                <p className="text-slate-400">CrowdCall Accuracy</p>
+                <p className="text-base font-semibold text-emerald-300 font-mono-tabular">
+                  {previewUser.showStats && userStatsByUid[previewUser.uid]
+                    ? userStatsByUid[previewUser.uid].accuracyPct !== null
+                      ? `${userStatsByUid[previewUser.uid].accuracyPct}%`
+                      : 'Pending'
+                    : 'Private'}
+                </p>
+              </div>
+              <div>
+                <p className="text-slate-400">Completed</p>
                 <p className="text-base font-semibold text-white font-mono-tabular">
                   {previewUser.completedChallenges}
                 </p>
               </div>
               <div>
-                <p className="text-slate-400">Record</p>
+                <p className="text-slate-400">Arena Record</p>
                 <p className="text-base font-semibold text-white font-mono-tabular">
                   {previewUser.showStats ? `${previewUser.wins}W - ${previewUser.losses}L` : 'Private'}
                 </p>
               </div>
             </div>
+            {previewUser.showStats && (
+              <div className="space-y-2 pt-2 border-t border-white/10 max-h-40 overflow-y-auto">
+                <p className="text-[11px] font-semibold text-slate-400 uppercase">
+                  Recent Public CrowdCalls
+                </p>
+                {crowdCallPredictions.filter(
+                  (p) => p.userId === previewUser.uid && p.visibility === 'public'
+                ).length === 0 ? (
+                  <p className="text-xs text-slate-500">No public CrowdCalls yet.</p>
+                ) : (
+                  crowdCallPredictions
+                    .filter((p) => p.userId === previewUser.uid && p.visibility === 'public')
+                    .slice(0, 4)
+                    .map((p) => (
+                      <div
+                        key={p.id}
+                        className="rounded-lg bg-[#07080D] p-2.5 text-xs flex items-center justify-between gap-2"
+                      >
+                        <span className="text-slate-200 truncate">{p.marketTitle}</span>
+                        <span
+                          className={`font-mono-tabular font-semibold shrink-0 ${
+                            p.originalSide === 'YES' ? 'text-emerald-300' : 'text-rose-300'
+                          }`}
+                        >
+                          {p.originalSide} {p.originalConfidence}%
+                        </span>
+                      </div>
+                    ))
+                )}
+              </div>
+            )}
             <div className="flex items-center justify-between pt-3 border-t border-white/10">
               <button
                 type="button"

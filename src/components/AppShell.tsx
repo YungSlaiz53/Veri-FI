@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  Activity,
   Bot,
   Briefcase,
   Compass,
@@ -12,6 +13,7 @@ import {
   PlusCircle,
   Settings,
   ShieldCheck,
+  Sparkles,
   Swords,
   Trophy,
   User,
@@ -32,6 +34,8 @@ import { CommunityView } from './CommunityView';
 import { LeaderboardView } from './LeaderboardView';
 import { MarketVerificationView } from './MarketVerificationView';
 import { ChallengeArenaView } from './ChallengeArenaView';
+import { CrowdCallView } from './CrowdCallView';
+import { MyActivityView } from './MyActivityView';
 import { MessagesView } from './MessagesView';
 import { WalletView } from './WalletView';
 import { ReferralsView } from './ReferralsView';
@@ -48,28 +52,30 @@ const NAV_GROUPS: Array<{
   items: Array<{ id: NavTab; label: string; icon: typeof Home }>;
 }> = [
   {
-    heading: 'Prediction Markets',
+    heading: 'Predict & Challenge',
     items: [
       { id: 'home', label: 'Home', icon: Home },
-      { id: 'explore', label: 'Explore Markets', icon: Compass },
+      { id: 'crowdcall', label: 'CrowdCall', icon: Sparkles },
+      { id: 'challenge_arena', label: 'Challenge Someone', icon: Swords },
+      { id: 'explore', label: 'Discover Markets', icon: Compass },
       { id: 'create_market', label: 'Create Market', icon: PlusCircle },
       { id: 'portfolio', label: 'Portfolio', icon: Briefcase },
+      { id: 'my_activity', label: 'My Activity', icon: Activity },
       { id: 'verification', label: 'Verification', icon: ShieldCheck },
     ],
   },
   {
-    heading: 'Social & Arena',
+    heading: 'Social & Community',
     items: [
       { id: 'community', label: 'Community', icon: Users },
       { id: 'leaderboard', label: 'Leaderboard', icon: Trophy },
-      { id: 'challenge_arena', label: 'Challenge Arena', icon: Swords },
       { id: 'messages', label: 'Messages', icon: MessageSquare },
     ],
   },
   {
     heading: 'Finance & Account',
     items: [
-      { id: 'wallet', label: 'Wallets', icon: Wallet },
+      { id: 'wallet', label: 'Wallet', icon: Wallet },
       { id: 'referrals', label: 'Referrals', icon: Gift },
       { id: 'profile', label: 'Profile', icon: User },
       { id: 'about', label: 'About', icon: Info },
@@ -84,6 +90,9 @@ export function AppShell() {
     currentUser,
     wallet,
     walletTokenBalances,
+    simulatedWallet,
+    devnetInfo,
+    isSimulatedMode,
     activeTab,
     setActiveTab,
     sharedChallengeId,
@@ -328,15 +337,24 @@ export function AppShell() {
             >
               <Menu className="w-5 h-5" />
             </button>
-            <span className="text-xs text-slate-400 truncate">
-              {authMode === 'demo'
-                ? 'Workspace Preview · Solana Devnet pm-AMM'
-                : 'Solana Devnet · Live Session'}
-            </span>
+            <div className="flex items-center gap-2 min-w-0">
+              {isSimulatedMode && (
+                <span className="px-2 py-0.5 rounded-md bg-amber-500/15 border border-amber-500/35 text-[11px] font-semibold text-amber-300 shrink-0">
+                  DEMO MODE
+                </span>
+              )}
+              <span className="text-xs text-slate-400 truncate">
+                {devnetInfo.adapterMode === 'simulated'
+                  ? 'Simulated Solana Adapter · Offline-Safe Sandbox'
+                  : authMode === 'demo'
+                  ? 'Workspace Preview · Solana Devnet pm-AMM'
+                  : 'Solana Devnet · Live Session'}
+              </span>
+            </div>
           </div>
 
           <div className="flex items-center gap-2.5 shrink-0">
-            {currentUser.connectedSolanaPubkey && walletTokenBalances && (
+            {currentUser.connectedSolanaPubkey && walletTokenBalances && !isSimulatedMode ? (
               <button
                 type="button"
                 onClick={() => selectTab('portfolio')}
@@ -344,13 +362,22 @@ export function AppShell() {
               >
                 {formatMicroUnits(walletTokenBalances.usdcRaw, 2)} USDC
               </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => selectTab('portfolio')}
+                className="hidden sm:inline-flex px-3 py-1.5 rounded-xl bg-[#0D101B] border border-amber-500/30 text-xs font-mono-tabular text-amber-200 hover:border-amber-400/60 whitespace-nowrap"
+                title="Simulated Demo USDC balance (not real funds)"
+              >
+                {formatMicroUnits(simulatedWallet.usdcRaw, 2)} DEMO USDC
+              </button>
             )}
             <button
               type="button"
               onClick={() => selectTab('wallet')}
               className="px-3 py-1.5 rounded-xl bg-[#0D101B] border border-white/10 text-xs font-mono-tabular text-white hover:border-violet-500/40 whitespace-nowrap"
             >
-              {formatSol(wallet.availableLamports, 2)} SOL
+              {formatSol(wallet.availableLamports, 2)} {isSimulatedMode ? 'DEMO SOL' : 'SOL'}
             </button>
             <button
               type="button"
@@ -366,9 +393,11 @@ export function AppShell() {
         <main className="flex-1 p-4 sm:p-8 max-w-7xl w-full mx-auto">
           {activeTab === 'home' && <MarketDiscoveryHome />}
           {activeTab === 'explore' && <ExploreMarketsView />}
+          {activeTab === 'crowdcall' && <CrowdCallView />}
           {activeTab === 'create_market' && <CreateMarketView />}
           {activeTab === 'market_detail' && <MarketDetailView />}
           {activeTab === 'portfolio' && <PortfolioView />}
+          {activeTab === 'my_activity' && <MyActivityView />}
           {activeTab === 'community' && <CommunityView />}
           {activeTab === 'leaderboard' && <LeaderboardView />}
           {activeTab === 'verification' && <MarketVerificationView />}
@@ -386,7 +415,9 @@ export function AppShell() {
         </main>
 
         <footer className="border-t border-white/10 px-4 sm:px-8 py-4 flex items-center justify-between text-xs text-slate-500">
-          <span>Veri-Fi · Solana Devnet</span>
+          <span>
+            Veri-Fi · {devnetInfo.adapterMode === 'simulated' ? 'DEMO MODE (Simulated Solana Adapter)' : 'Solana Devnet'}
+          </span>
           <div className="flex items-center gap-4">
             <button type="button" onClick={() => setLegalDoc('terms')} className="hover:text-slate-300 transition-colors">
               Terms

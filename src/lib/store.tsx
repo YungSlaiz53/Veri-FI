@@ -1,10 +1,13 @@
 import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
 import {
+  browserLocalPersistence,
   createUserWithEmailAndPassword,
+  EmailAuthProvider,
   GoogleAuthProvider,
   onAuthStateChanged,
   sendEmailVerification,
   sendPasswordResetEmail,
+  setPersistence,
   signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
@@ -29,11 +32,19 @@ import {
 } from 'firebase/firestore';
 import {
   auth,
+  configureFirebaseAuthProviders,
   db,
+  EMAIL_PASSWORD_SIGN_IN_METHOD,
   handleFirestoreError,
   OperationType,
   testFirestoreConnection,
 } from './firebase';
+import {
+  clearGmailAccessToken,
+  createGmailGoogleProvider,
+  getGmailAccessToken,
+  setGmailAccessToken,
+} from './gmail';
 import {
   connectExternalWallet,
   disconnectExternalWallet,
@@ -55,17 +66,23 @@ import {
   DEMO_TOD_PROMPTS,
   DEMO_USERS,
   DEMO_WALLET_ACCOUNT,
+  INITIAL_APPROVED_SOURCES,
   INITIAL_CATEGORIES,
+  INITIAL_CROWDCALL_SEED,
+  INITIAL_PREDICTION_GROUPS,
 } from './seedData';
 import type {
   ActiveCategoryId,
   AdminAuditLog,
   AppNotification,
+  ApprovedResolutionSource,
   CategoryConfig,
   Challenge,
   ChallengeEvidence,
   ChatMessage,
   Conversation,
+  CrowdCallPrediction,
+  CrowdCallSide,
   LocationPrompt,
   MarketAuditEntry,
   MarketComment,
@@ -74,12 +91,14 @@ import type {
   MoviePredictionItem,
   NavTab,
   PredictionCategoryId,
+  PredictionGroup,
   PredictionMarket,
   RedemptionRecord,
   ReferralRecord,
   ResolverRole,
   SportsFixture,
   TruthOrDarePrompt,
+  UserPredictionStats,
   UserProfile,
   VerificationMethod,
   WalletAccount,
@@ -90,6 +109,7 @@ import {
   calculateWithdrawalBreakdown,
   canAcceptChallenge,
   canCancelChallenge,
+  canRejectChallenge,
   computeChallengePoolLamports,
   DEFAULT_APP_FEE_BPS,
   LAMPORTS_PER_SOL,
@@ -108,18 +128,30 @@ import {
 } from '../utils/pmAmmMath';
 import {
   createPmAmmMarketAndPoolTx,
-  DEVNET_USDC_MINT,
   executePmAmmBuyTx,
   executePmAmmRedeemTx,
   executePmAmmResolveTx,
   executePmAmmSellTx,
   fetchUserPositionsForMarkets,
+  type PmAmmRuntimeConfig,
 } from './pmAmm';
 import {
   deriveSafeUsername,
   normalizeReferralCode,
   type AuthRegistrationDraft,
 } from '../utils/authConfig';
+import { computeUserPredictionStats } from '../utils/reputationMath';
+import type { PublicRuntimeConfig } from '../utils/envConfig';
+import {
+  createSimulatedTxId,
+  deriveSimulatedEscrowPda,
+  executeSimulatedBuy,
+  executeSimulatedCreateMarket,
+  executeSimulatedRedeem,
+  executeSimulatedSell,
+  INITIAL_SIMULATED_WALLET,
+  type SimulatedTokenWallet,
+} from '../utils/simulatedSolanaAdapter';
 
 export interface ToastMessage {
   id: string;
@@ -130,13 +162,33 @@ export interface ToastMessage {
 
 export interface DevnetInfo {
   online: boolean;
+  simulated?: boolean;
   cluster: string;
-  rpcUrl: string;
-  programId: string;
-  treasuryPubkey: string;
+  demoMode: boolean;
+  adapterMode: 'simulated' | 'devnet';
+  solanaConfigured: boolean;
+  rpcConfigured: boolean;
+  rpcUrl: string | null;
+  programId: string | null;
+  treasuryPubkey: string | null;
+  pmAmmConfigured: boolean;
+  pmAmmProgramId: string | null;
+  usdcMint: string | null;
+  usdgMint: string | null;
   appFeeBps: number;
   slot: number | null;
   explorerBaseUrl: string;
+  notices?: string[];
+}
+
+export interface CommentAbuseReport {
+  id: string;
+  commentId: string;
+  marketId: string;
+  reportedByUid: string;
+  reason: string;
+  createdAt: string;
+  status: 'open' | 'reviewed';
 }
 
 interface CreateChallengeInput {
@@ -148,6 +200,9 @@ interface CreateChallengeInput {
   stakeSol: number;
   verificationMethod: VerificationMethod;
   expiresAt: string;
+  hasDeadline?: boolean;
+  invitedUid?: string;
+  invitedUsername?: string;
 }
 
 interface VeriFiContextValue {
@@ -172,6 +227,10 @@ interface VeriFiContextValue {
   notifications: AppNotification[];
   toasts: ToastMessage[];
   devnetInfo: DevnetInfo;
+  runtimeConfig: PublicRuntimeConfig | null;
+  simulatedWallet: SimulatedTokenWallet;
+  isSimulatedMode: boolean;
+  sportsFixturesNotice: string | null;
   appFeeBps: number;
   treasuryBalanceLamports: number;
   activeTab: NavTab;
@@ -186,9 +245,12 @@ interface VeriFiContextValue {
   pushToast: (tone: ToastMessage['tone'], title: string, description?: string) => void;
   dismissToast: (id: string) => void;
 
-  // Auth actions
+  // Auth & Gmail OAuth actions
   enterDemoSandbox: () => void;
-  signInWithGoogle: (draft?: AuthRegistrationDraft) => Promise<void>;
+  signInWithGoogle: (draft?: Partial<AuthRegistrationDraft>) => Promise<void>;
+  gmailAccessToken: string | null;
+  connectGmailAccount: () => Promise<string | null>;
+  disconnectGmailSession: () => void;
   loginAdminPortal: (username: string, password: string) => Promise<{ ok: boolean; error?: string }>;
   registerWithEmail: (input: AuthRegistrationDraft) => Promise<void>;
   loginWithEmail: (email: string, password: string) => Promise<void>;
@@ -201,6 +263,7 @@ interface VeriFiContextValue {
   // Challenge actions
   createChallenge: (input: CreateChallengeInput) => Promise<Challenge | null>;
   acceptChallenge: (challengeId: string) => Promise<boolean>;
+  rejectChallenge: (challengeId: string) => Promise<boolean>;
   cancelChallenge: (challengeId: string) => Promise<boolean>;
   submitEvidence: (
     challengeId: string,
@@ -227,6 +290,23 @@ interface VeriFiContextValue {
       challengeId?: string;
       challengeTitle?: string;
       challengeStakeSol?: number;
+      marketId?: string;
+      marketTitle?: string;
+      predictionId?: string;
+      predictionSide?: 'YES' | 'NO';
+      predictionConfidence?: number;
+    }
+  ) => Promise<void>;
+  shareToUserChat: (
+    peerUid: string,
+    input: {
+      kind: 'prediction_card' | 'market_share';
+      body: string;
+      marketId: string;
+      marketTitle: string;
+      predictionId?: string;
+      predictionSide?: 'YES' | 'NO';
+      predictionConfidence?: number;
     }
   ) => Promise<void>;
   markConversationRead: (conversationId: string) => void;
@@ -234,15 +314,20 @@ interface VeriFiContextValue {
   toggleBlockUser: (targetUid: string) => void;
   toggleFollowUser: (targetUid: string) => Promise<void>;
 
-  // Prediction Markets (PREDICT pm-AMM)
+  // Prediction Markets (PREDICT pm-AMM) & CrowdCall
   markets: PredictionMarket[];
   selectedMarketId: string | null;
   setSelectedMarketId: (id: string | null) => void;
-  openMarketDetail: (marketId: string) => void;
+  openMarketDetail: (marketId: string, tab?: NavTab) => void;
   marketTrades: MarketTradeRecord[];
   marketComments: MarketComment[];
   marketDisputes: MarketDispute[];
   marketAuditLogs: MarketAuditEntry[];
+  crowdCallPredictions: CrowdCallPrediction[];
+  predictionGroups: PredictionGroup[];
+  approvedSources: ApprovedResolutionSource[];
+  commentReports: CommentAbuseReport[];
+  userStatsByUid: Record<string, UserPredictionStats>;
   walletTokenBalances: WalletTokenBalances | null;
   userPositions: Record<string, { yesRaw: number; noRaw: number; lpRaw: number }>;
   pmAmmMarketCount: number;
@@ -250,13 +335,40 @@ interface VeriFiContextValue {
   pmAmmRpcError: string | null;
   refreshOnChainMarkets: (force?: boolean) => Promise<void>;
   refreshWalletBalances: () => Promise<void>;
+  refreshCrowdCallState: () => Promise<void>;
+  submitCrowdCallPrediction: (input: {
+    marketId: string;
+    side: CrowdCallSide;
+    confidence: number;
+    rationale?: string;
+    visibility?: 'public' | 'group';
+    groupId?: string;
+  }) => Promise<CrowdCallPrediction | null>;
+  updateCrowdCallStance: (input: {
+    predictionId: string;
+    side: CrowdCallSide;
+    confidence: number;
+    note?: string;
+  }) => Promise<CrowdCallPrediction | null>;
+  createPredictionGroup: (input: {
+    name: string;
+    description: string;
+    category: PredictionCategoryId | 'all';
+    privacy: 'public' | 'private';
+  }) => Promise<PredictionGroup | null>;
+  joinPredictionGroup: (input: { groupId: string; inviteCode?: string }) => Promise<boolean>;
   createPredictionMarket: (input: {
     title: string;
     description: string;
     category: PredictionCategoryId;
     closingTimeIso: string;
+    openingTimeIso?: string;
+    resolutionDeadlineIso?: string;
+    imageUrl?: string;
     resolutionRules: string;
     evidenceSource: string;
+    approvedSourceId?: string;
+    approvedSourceLabel?: string;
     resolverRole: ResolverRole;
     disputeWindowHours: number;
     collateralMint?: string;
@@ -291,8 +403,10 @@ interface VeriFiContextValue {
   addMarketComment: (
     marketId: string,
     body: string,
-    sideStance?: 'YES' | 'NO' | 'NEUTRAL'
+    sideStance?: 'YES' | 'NO' | 'NEUTRAL',
+    parentCommentId?: string
   ) => Promise<boolean>;
+  reportMarketComment: (commentId: string, marketId: string, reason: string) => Promise<boolean>;
 
   // Profile, Referrals & Admin actions
   updateUserProfile: (patch: Partial<UserProfile>) => Promise<void>;
@@ -303,6 +417,23 @@ interface VeriFiContextValue {
   adminAddSportsFixture: (fixture: Omit<SportsFixture, 'id'>) => void;
   adminAddMoviePrediction: (movie: Omit<MoviePredictionItem, 'id'>) => void;
   adminSettleMoviePrediction: (movieId: string, officialOutcome: string) => void;
+  adminModerateComment: (
+    commentId: string,
+    moderationStatus: 'visible' | 'flagged' | 'hidden',
+    reportId?: string
+  ) => void;
+  adminUpdateMarketSchedule: (
+    marketId: string,
+    patch: {
+      openingTime?: string;
+      closingTime?: string;
+      resolutionDeadline?: string;
+      status?: 'Open' | 'Closed';
+      featured?: boolean;
+    }
+  ) => void;
+  adminToggleApprovedSource: (sourceId: string) => void;
+  adminAddApprovedSource: (name: string, domain: string, categories: PredictionCategoryId[]) => void;
 }
 
 const VeriFiContext = createContext<VeriFiContextValue | null>(null);
@@ -319,6 +450,8 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
   });
   const [authReady, setAuthReady] = useState(false);
   const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
+  const [gmailAccessToken, setGmailAccessTokenState] = useState<string | null>(null);
+  const isSigningInWithGmailRef = React.useRef(false);
 
   const [currentUser, setCurrentUser] = useState<UserProfile>(DEMO_CURRENT_USER);
   const [wallet, setWallet] = useState<WalletAccount>(DEMO_WALLET_ACCOUNT);
@@ -355,8 +488,13 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
     return null;
   });
   const [activeTab, setActiveTab] = useState<NavTab>(() => {
-    if (typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('market')) {
-      return 'market_detail';
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get('market')) {
+        return params.get('crowdcall') === '1' ? 'crowdcall' : 'market_detail';
+      }
+      const tab = params.get('tab') as NavTab | null;
+      if (tab === 'crowdcall' || tab === 'challenge_arena') return tab;
     }
     return 'home';
   });
@@ -367,6 +505,16 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
   const [marketComments, setMarketComments] = useState<MarketComment[]>([]);
   const [marketDisputes, setMarketDisputes] = useState<MarketDispute[]>([]);
   const [marketAuditLogs, setMarketAuditLogs] = useState<MarketAuditEntry[]>([]);
+  const [crowdCallPredictions, setCrowdCallPredictions] = useState<CrowdCallPrediction[]>(
+    INITIAL_CROWDCALL_SEED
+  );
+  const [predictionGroups, setPredictionGroups] = useState<PredictionGroup[]>(
+    INITIAL_PREDICTION_GROUPS
+  );
+  const [approvedSources, setApprovedSources] = useState<ApprovedResolutionSource[]>(
+    INITIAL_APPROVED_SOURCES
+  );
+  const [commentReports, setCommentReports] = useState<CommentAbuseReport[]>([]);
   const [walletTokenBalances, setWalletTokenBalances] = useState<WalletTokenBalances | null>(null);
   const [userPositions, setUserPositions] = useState<
     Record<string, { yesRaw: number; noRaw: number; lpRaw: number }>
@@ -420,15 +568,28 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
   const [treasuryBalanceLamports, setTreasuryBalanceLamports] = useState<number>(
     Math.round(0.02 * LAMPORTS_PER_SOL)
   );
+  const [runtimeConfig, setRuntimeConfig] = useState<PublicRuntimeConfig | null>(null);
+  const [simulatedWallet, setSimulatedWallet] = useState<SimulatedTokenWallet>(INITIAL_SIMULATED_WALLET);
+  const [sportsFixturesNotice, setSportsFixturesNotice] = useState<string | null>(null);
   const [devnetInfo, setDevnetInfo] = useState<DevnetInfo>({
     online: false,
+    simulated: true,
     cluster: 'devnet',
-    rpcUrl: 'https://api.devnet.solana.com',
-    programId: '8yAq46dHnn4yFYcas3JhdUzToacpb1F2qdJqW1hrmaPJ',
-    treasuryPubkey: '8yAq46dHnn3LY2Ue8U7qGc3a5tUKvFvo7xVnzryujPip',
+    demoMode: true,
+    adapterMode: 'simulated',
+    solanaConfigured: false,
+    rpcConfigured: false,
+    rpcUrl: null,
+    programId: null,
+    treasuryPubkey: null,
+    pmAmmConfigured: false,
+    pmAmmProgramId: null,
+    usdcMint: null,
+    usdgMint: null,
     appFeeBps: DEFAULT_APP_FEE_BPS,
     slot: null,
     explorerBaseUrl: 'https://explorer.solana.com',
+    notices: [],
   });
 
   const pushToast = (tone: ToastMessage['tone'], title: string, description?: string) => {
@@ -452,8 +613,8 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
     const isResolvedOnChain = onChain.resolved;
     const status = isResolvedOnChain
       ? 'Resolved'
-      : meta.status === 'Disputed'
-      ? 'Disputed'
+      : meta.status === 'Disputed' || meta.status === 'Closed'
+      ? meta.status
       : onChain.status;
     return {
       ...onChain,
@@ -466,11 +627,55 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
       disputeWindowHours: meta.disputeWindowHours ?? onChain.disputeWindowHours,
       creatorUid: meta.creatorUid || onChain.creatorUid,
       creatorUsername: meta.creatorUsername || onChain.creatorUsername,
+      imageUrl: meta.imageUrl || onChain.imageUrl,
+      openingTime: meta.openingTime || onChain.openingTime,
+      closingTime: meta.closingTime || onChain.closingTime,
+      resolutionDeadline: meta.resolutionDeadline || onChain.resolutionDeadline,
+      approvedSourceId: meta.approvedSourceId || onChain.approvedSourceId,
+      approvedSourceLabel: meta.approvedSourceLabel || onChain.approvedSourceLabel,
+      featured: meta.featured ?? onChain.featured,
       resolvedEvidenceUrl: meta.resolvedEvidenceUrl || onChain.resolvedEvidenceUrl,
       resolvedNotes: meta.resolvedNotes || onChain.resolvedNotes,
       resolvedTxSignature: meta.resolvedTxSignature || onChain.resolvedTxSignature,
       status,
     };
+  };
+
+  const refreshCrowdCallState = async () => {
+    try {
+      const res = await fetch(
+        `/api/crowdcall/state?viewerUid=${encodeURIComponent(currentUser.uid)}`
+      );
+      if (!res.ok) return;
+      const json = await res.json();
+      if (Array.isArray(json.predictions)) {
+        setCrowdCallPredictions((prev) => {
+          const map = new Map<string, CrowdCallPrediction>();
+          for (const seed of INITIAL_CROWDCALL_SEED) map.set(seed.id, seed);
+          for (const item of prev) map.set(item.id, item);
+          for (const srv of json.predictions as CrowdCallPrediction[]) map.set(srv.id, srv);
+          return Array.from(map.values()).sort(
+            (a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)
+          );
+        });
+      }
+      if (Array.isArray(json.groups)) {
+        setPredictionGroups((prev) => {
+          const map = new Map<string, PredictionGroup>();
+          for (const seed of INITIAL_PREDICTION_GROUPS) map.set(seed.id, seed);
+          for (const item of prev) map.set(item.id, item);
+          for (const srv of json.groups as PredictionGroup[]) map.set(srv.id, srv);
+          return Array.from(map.values()).sort(
+            (a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)
+          );
+        });
+      }
+      if (Array.isArray(json.commentReports)) {
+        setCommentReports(json.commentReports);
+      }
+    } catch {
+      // Non-fatal if offline
+    }
   };
 
   const refreshOnChainMarkets = async (force = false) => {
@@ -501,10 +706,28 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
+  const pmAmmRuntimeConfig: PmAmmRuntimeConfig = {
+    programId: devnetInfo.pmAmmProgramId,
+    rpcUrl: devnetInfo.rpcUrl,
+    usdcMint: devnetInfo.usdcMint,
+    usdgMint: devnetInfo.usdgMint,
+  };
+
+  const isSimulatedMode =
+    authMode === 'demo' ||
+    devnetInfo.adapterMode === 'simulated' ||
+    !devnetInfo.solanaConfigured ||
+    !devnetInfo.pmAmmConfigured;
+
   const refreshWalletBalances = async () => {
-    if (!currentUser.connectedSolanaPubkey) {
+    const simPositions: Record<string, { yesRaw: number; noRaw: number; lpRaw: number }> = {};
+    for (const [mId, pos] of Object.entries(simulatedWallet.positionsByMarket)) {
+      simPositions[mId] = { yesRaw: pos.yesRaw, noRaw: pos.noRaw, lpRaw: 0 };
+    }
+
+    if (!currentUser.connectedSolanaPubkey || !devnetInfo.pmAmmConfigured || !devnetInfo.rpcUrl) {
       setWalletTokenBalances(null);
-      setUserPositions({});
+      setUserPositions(simPositions);
       return;
     }
     try {
@@ -514,30 +737,69 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
       const json = await res.json();
       if (res.ok && json.balances) {
         setWalletTokenBalances(json.balances);
+      } else {
+        setWalletTokenBalances(null);
       }
-      if (markets.length > 0) {
-        const pos = await fetchUserPositionsForMarkets(currentUser.connectedSolanaPubkey, markets);
-        setUserPositions(pos);
+      if (markets.length > 0 && devnetInfo.rpcUrl) {
+        const livePos = await fetchUserPositionsForMarkets(
+          currentUser.connectedSolanaPubkey,
+          markets,
+          devnetInfo.rpcUrl
+        );
+        setUserPositions({ ...simPositions, ...livePos });
+      } else {
+        setUserPositions(simPositions);
       }
     } catch {
-      // Keep prior state on transient RPC error
+      setUserPositions(simPositions);
     }
   };
 
   useEffect(() => {
     void testFirestoreConnection();
     void refreshOnChainMarkets(false);
+    void refreshCrowdCallState();
+    fetch('/api/config/status')
+      .then((r) => r.json())
+      .then((cfg: PublicRuntimeConfig) => {
+        if (cfg?.appName === 'Veri-Fi') {
+          setRuntimeConfig(cfg);
+          setAppFeeBps(cfg.appFeeBps);
+        }
+      })
+      .catch(() => {});
     fetch('/api/solana/devnet-info')
       .then((r) => r.json())
       .then((data) => {
-        if (data?.programId) {
+        if (data?.cluster) {
           setDevnetInfo(data);
         }
       })
-      .catch(() => {
-        // Keep defaults if offline
-      });
+      .catch(() => {});
+    fetch('/api/sports/fixtures')
+      .then((r) => r.json())
+      .then((data) => {
+        if (Array.isArray(data?.fixtures)) {
+          setSportsFixtures(data.fixtures);
+        }
+        if (data?.notice) {
+          setSportsFixturesNotice(data.notice);
+        }
+      })
+      .catch(() => {});
   }, []);
+
+  useEffect(() => {
+    const simPositions: Record<string, { yesRaw: number; noRaw: number; lpRaw: number }> = {};
+    for (const [mId, pos] of Object.entries(simulatedWallet.positionsByMarket)) {
+      simPositions[mId] = { yesRaw: pos.yesRaw, noRaw: pos.noRaw, lpRaw: 0 };
+    }
+    setUserPositions((prev) => ({ ...prev, ...simPositions }));
+  }, [simulatedWallet.positionsByMarket]);
+
+  useEffect(() => {
+    void refreshCrowdCallState();
+  }, [currentUser.uid]);
 
   useEffect(() => {
     if (Object.keys(firestoreMarketMeta).length === 0) return;
@@ -660,11 +922,18 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
     return { snap, privateSnap, chosenUsername, chosenDisplayName, chosenNickname, chosenLocation };
   };
 
-  // Firebase Auth listener
+  // Firebase Auth listener (explicitly initializes Email/Password & Google providers + persistence)
   useEffect(() => {
+    void configureFirebaseAuthProviders();
+    if (EMAIL_PASSWORD_SIGN_IN_METHOD !== EmailAuthProvider.EMAIL_PASSWORD_SIGN_IN_METHOD) {
+      void setPersistence(auth, browserLocalPersistence).catch(() => {});
+    }
     const unsub = onAuthStateChanged(auth, async (user) => {
       setFirebaseUser(user);
       if (user) {
+        if (!isSigningInWithGmailRef.current) {
+          setGmailAccessTokenState(getGmailAccessToken());
+        }
         setAuthMode('firebase');
         const draft = loadCachedRegDraft(user.uid);
         try {
@@ -719,6 +988,43 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
         } catch (err) {
           console.warn('Firestore profile bootstrap warning:', err);
         }
+      } else {
+        clearGmailAccessToken();
+        setGmailAccessTokenState(null);
+        if (typeof window !== 'undefined') {
+          try {
+            const rawSession = localStorage.getItem('verifi_app_session');
+            if (rawSession) {
+              const saved = JSON.parse(rawSession) as {
+                uid?: string;
+                name?: string;
+                nickname?: string;
+                username?: string;
+                gmail?: string;
+                location?: string;
+                ownReferralCode?: string;
+                isAdmin?: boolean;
+              };
+              if (saved?.uid && saved?.gmail) {
+                setAuthMode('demo');
+                setCurrentUser((prev) => ({
+                  ...prev,
+                  uid: saved.uid!,
+                  username: saved.username || prev.username,
+                  displayName: saved.name || prev.displayName,
+                  nickname: saved.nickname || '',
+                  email: saved.gmail,
+                  jurisdictionCode: saved.location || prev.jurisdictionCode || 'GLOBAL',
+                  referralCode: saved.ownReferralCode || prev.referralCode,
+                  isAdmin: Boolean(saved.isAdmin || saved.gmail === 'blessedogle52@gmail.com'),
+                  emailVerified: true,
+                }));
+              }
+            }
+          } catch {
+            // ignore corrupted session storage
+          }
+        }
       }
       setAuthReady(true);
     });
@@ -732,7 +1038,18 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
     const unsubChallenges = onSnapshot(
       query(
         collection(db, 'challenges'),
-        where('category', 'in', ['sports', 'location', 'truth_or_dare', 'movie_predictions', 'other'])
+        where('category', 'in', [
+          'sports',
+          'location',
+          'truth_or_dare',
+          'movie_predictions',
+          'chess_games',
+          'coding',
+          'skill',
+          'fitness',
+          'general_knowledge',
+          'other',
+        ])
       ),
       (snap) => {
         if (!snap.empty) {
@@ -744,6 +1061,9 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
               creatorUsername: d.creatorUsername,
               opponentId: d.opponentId,
               opponentUsername: d.opponentUsername,
+              invitedUid: d.invitedUid,
+              invitedUsername: d.invitedUsername,
+              hasDeadline: d.hasDeadline !== false,
               category: d.category,
               title: d.title,
               description: d.description,
@@ -877,6 +1197,16 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
             disputeWindowHours: Number(d.disputeWindowHours || 24),
             creatorUid: d.creatorUid,
             creatorUsername: d.creatorUsername,
+            imageUrl: d.imageUrl,
+            openingTime:
+              d.openingTime instanceof Timestamp ? d.openingTime.toDate().toISOString() : d.openingTime,
+            resolutionDeadline:
+              d.resolutionDeadline instanceof Timestamp
+                ? d.resolutionDeadline.toDate().toISOString()
+                : d.resolutionDeadline,
+            approvedSourceId: d.approvedSourceId,
+            approvedSourceLabel: d.approvedSourceLabel,
+            featured: Boolean(d.featured),
             status: d.status,
             resolvedEvidenceUrl: d.resolvedEvidenceUrl,
             resolvedNotes: d.resolvedNotes,
@@ -934,6 +1264,11 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
             authorAvatarUrl: '/src/assets/images/verifi_logo_mark_1795017981359.jpg',
             sideStance: d.sideStance || 'NEUTRAL',
             body: d.body,
+            parentCommentId: d.parentCommentId,
+            reported: Boolean(d.reported),
+            reportReason: d.reportReason,
+            reportedByUid: d.reportedByUid,
+            moderationStatus: d.moderationStatus || 'visible',
             createdAt:
               d.createdAt instanceof Timestamp
                 ? d.createdAt.toDate().toISOString()
@@ -1003,6 +1338,94 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
       (err) => handleFirestoreError(err, OperationType.LIST, 'market_audit_logs')
     );
 
+    const unsubCrowdCall = onSnapshot(
+      query(collection(db, 'crowdcall_predictions'), where('visibility', '==', 'public')),
+      (snap) => {
+        if (!snap.empty) {
+          const live = snap.docs.map((docSnap) => {
+            const d = docSnap.data();
+            return {
+              id: docSnap.id,
+              marketId: d.marketId,
+              marketTitle: d.marketTitle,
+              marketCategory: d.marketCategory,
+              userId: d.userId,
+              username: d.username,
+              nickname: d.nickname || '',
+              userAvatarUrl: d.userAvatarUrl || '/src/assets/images/verifi_logo_mark_1795017981359.jpg',
+              originalSide: d.originalSide,
+              originalConfidence: Number(d.originalConfidence),
+              currentSide: d.currentSide,
+              currentConfidence: Number(d.currentConfidence),
+              rationale: d.rationale,
+              visibility: d.visibility,
+              groupId: d.groupId,
+              groupName: d.groupName,
+              versions: Array.isArray(d.versions) ? d.versions : [],
+              createdAt:
+                d.createdAt instanceof Timestamp
+                  ? d.createdAt.toDate().toISOString()
+                  : String(d.createdAt || new Date().toISOString()),
+              updatedAt:
+                d.updatedAt instanceof Timestamp
+                  ? d.updatedAt.toDate().toISOString()
+                  : String(d.updatedAt || new Date().toISOString()),
+            } as CrowdCallPrediction;
+          });
+          setCrowdCallPredictions((prev) => {
+            const map = new Map<string, CrowdCallPrediction>();
+            for (const p of prev) map.set(p.id, p);
+            for (const p of live) map.set(p.id, p);
+            return Array.from(map.values()).sort(
+              (a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)
+            );
+          });
+        }
+      },
+      () => {
+        // Non-fatal if rules not yet deployed
+      }
+    );
+
+    const unsubPredictionGroups = onSnapshot(
+      query(collection(db, 'prediction_groups'), where('privacy', '==', 'public')),
+      (snap) => {
+        if (!snap.empty) {
+          const live = snap.docs.map((docSnap) => {
+            const d = docSnap.data();
+            return {
+              id: docSnap.id,
+              name: d.name,
+              description: d.description,
+              category: d.category,
+              privacy: d.privacy,
+              ownerUid: d.ownerUid,
+              ownerUsername: d.ownerUsername,
+              memberUids: [],
+              memberCount: Number(d.memberCount || 1),
+              createdAt:
+                d.createdAt instanceof Timestamp
+                  ? d.createdAt.toDate().toISOString()
+                  : new Date().toISOString(),
+              updatedAt:
+                d.updatedAt instanceof Timestamp
+                  ? d.updatedAt.toDate().toISOString()
+                  : new Date().toISOString(),
+            } as PredictionGroup;
+          });
+          setPredictionGroups((prev) => {
+            const map = new Map<string, PredictionGroup>();
+            for (const g of prev) map.set(g.id, g);
+            for (const g of live) map.set(g.id, { ...map.get(g.id), ...g });
+            return Array.from(map.values());
+          });
+        }
+      },
+      () => {
+        // Non-fatal if rules not yet deployed
+      }
+    );
+
     return () => {
       unsubChallenges();
       unsubWallet();
@@ -1013,6 +1436,8 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
       unsubComments();
       unsubDisputes();
       unsubMarketAudit();
+      unsubCrowdCall();
+      unsubPredictionGroups();
     };
   }, [authMode, firebaseUser]);
 
@@ -1034,22 +1459,35 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
     );
   };
 
-  const signInWithGoogle = async (draft?: AuthRegistrationDraft) => {
-    pendingAuthDraftRef.current = draft || null;
+  const signInWithGoogle = async (draft?: Partial<AuthRegistrationDraft>) => {
+    const cleanDraft: Omit<AuthRegistrationDraft, 'password'> | null =
+      draft && (draft.name || draft.nickname || draft.location || draft.referralCode || draft.gmail)
+        ? {
+            name: (draft.name || '').trim(),
+            nickname: (draft.nickname || '').trim(),
+            gmail: (draft.gmail || '').trim().toLowerCase(),
+            referralCode: normalizeReferralCode(draft.referralCode) || undefined,
+            location: (draft.location || 'GLOBAL').trim().toUpperCase(),
+          }
+        : null;
+    pendingAuthDraftRef.current = cleanDraft;
+    isSigningInWithGmailRef.current = true;
     try {
-      const provider = new GoogleAuthProvider();
-      if (draft?.gmail) {
-        provider.setCustomParameters({ login_hint: draft.gmail });
-      }
+      const provider = createGmailGoogleProvider(cleanDraft?.gmail);
       const cred = await signInWithPopup(auth, provider);
       const user = cred.user;
+      const oauthCred = GoogleAuthProvider.credentialFromResult(cred);
+      if (oauthCred?.accessToken) {
+        setGmailAccessToken(oauthCred.accessToken);
+        setGmailAccessTokenState(oauthCred.accessToken);
+      }
 
-      if (draft && user.emailVerified) {
+      if (cleanDraft && user.emailVerified) {
         const userRef = doc(db, 'users', user.uid);
         const privateRef = doc(db, 'users', user.uid, 'private', 'info');
-        const patchName = draft.name.trim();
-        const patchNick = draft.nickname.trim();
-        const patchLocation = draft.location.trim().toUpperCase();
+        const patchName = cleanDraft.name.trim();
+        const patchNick = cleanDraft.nickname.trim();
+        const patchLocation = cleanDraft.location.trim().toUpperCase();
 
         if (patchName || patchNick) {
           const existingSnap = await getDoc(userRef);
@@ -1072,7 +1510,7 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
           }
         }
 
-        const normRef = normalizeReferralCode(draft.referralCode);
+        const normRef = normalizeReferralCode(cleanDraft.referralCode);
         if (normRef) {
           try {
             const refSnap = await getDocs(
@@ -1108,10 +1546,58 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
       }
 
       setActiveTab('home');
-      pushToast('success', 'Signed in with Gmail', 'Connected to Firebase Authentication & Firestore.');
+      pushToast(
+        'success',
+        'Signed in with Google',
+        oauthCred?.accessToken
+          ? 'Connected to Firebase Authentication and Gmail.'
+          : 'Connected to Firebase Authentication & Firestore.'
+      );
+    } catch (err: unknown) {
+      const code = (err as { code?: string })?.code;
+      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        throw new Error('Google sign-in popup was closed before completing authorization.');
+      }
+      throw err;
     } finally {
       pendingAuthDraftRef.current = null;
+      isSigningInWithGmailRef.current = false;
     }
+  };
+
+  const connectGmailAccount = async (): Promise<string | null> => {
+    isSigningInWithGmailRef.current = true;
+    try {
+      const provider = createGmailGoogleProvider(currentUser.email);
+      const cred = await signInWithPopup(auth, provider);
+      const oauthCred = GoogleAuthProvider.credentialFromResult(cred);
+      const token = oauthCred?.accessToken || null;
+      if (!token) {
+        throw new Error('Google did not return a Gmail access token. Please allow Gmail permissions when prompted.');
+      }
+      setGmailAccessToken(token);
+      setGmailAccessTokenState(token);
+      pushToast('success', 'Gmail connected', `Authorized Gmail access for ${cred.user.email || 'your Google account'}.`);
+      return token;
+    } catch (err: unknown) {
+      const code = (err as { code?: string })?.code;
+      const message =
+        code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request'
+          ? 'Google authorization popup was closed before completing.'
+          : err instanceof Error
+          ? err.message
+          : 'Unable to connect Gmail.';
+      pushToast('error', 'Gmail authorization failed', message);
+      return null;
+    } finally {
+      isSigningInWithGmailRef.current = false;
+    }
+  };
+
+  const disconnectGmailSession = () => {
+    clearGmailAccessToken();
+    setGmailAccessTokenState(null);
+    pushToast('info', 'Gmail disconnected', 'In-memory Gmail session cleared.');
   };
 
   const loginAdminPortal = async (
@@ -1214,6 +1700,48 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
     return null;
   };
 
+  const activateLocalAppAccountSession = (account: {
+    uid: string;
+    name: string;
+    nickname: string;
+    username: string;
+    gmail: string;
+    location: string;
+    ownReferralCode: string;
+    isAdmin: boolean;
+  }) => {
+    if (typeof window !== 'undefined') {
+      try {
+        localStorage.setItem('verifi_app_session', JSON.stringify(account));
+      } catch {
+        // ignore storage restrictions
+      }
+    }
+    const nextUserProfile: UserProfile = {
+      ...DEMO_CURRENT_USER,
+      uid: account.uid,
+      username: account.username,
+      displayName: account.name,
+      nickname: account.nickname,
+      email: account.gmail,
+      jurisdictionCode: account.location,
+      referralCode: account.ownReferralCode,
+      isAdmin: account.isAdmin || account.gmail === 'blessedogle52@gmail.com',
+      emailVerified: true,
+      completedChallenges: 0,
+      wins: 0,
+      losses: 0,
+      followingIds: [],
+      blockedUserIds: [],
+    };
+    setCurrentUser(nextUserProfile);
+    setUsers((prev) =>
+      prev.some((u) => u.uid === nextUserProfile.uid) ? prev : [nextUserProfile, ...prev]
+    );
+    setAuthMode('demo');
+    setActiveTab('home');
+  };
+
   const registerWithEmail = async (input: AuthRegistrationDraft) => {
     const safeDraft: Omit<AuthRegistrationDraft, 'password'> = {
       name: input.name.trim(),
@@ -1258,9 +1786,22 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
     } catch (err: unknown) {
       const code = (err as { code?: string })?.code;
       if (code === 'auth/operation-not-allowed') {
-        throw new Error(
-          'Email/Password login is disabled in Firebase Console. Enable Authentication -> Sign-in method -> Email/Password in your Firebase project.'
+        const res = await fetch('/api/auth/local/register', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(input),
+        });
+        const json = await res.json().catch(() => ({}));
+        if (!res.ok || !json.account) {
+          throw new Error(json.error || 'Unable to register account.');
+        }
+        activateLocalAppAccountSession(json.account);
+        pushToast(
+          'success',
+          'Account registered',
+          'Signed in with your Gmail and password. Use Sign in with Google anytime to connect live Gmail & Firestore sync.'
         );
+        return;
       }
       if (code === 'auth/email-already-in-use') {
         throw new Error('This Gmail is already registered. Switch to Sign In and enter your password.');
@@ -1272,8 +1813,9 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
   };
 
   const loginWithEmail = async (email: string, password: string) => {
+    const cleanEmail = email.trim().toLowerCase();
     try {
-      const cred = await signInWithEmailAndPassword(auth, email.trim().toLowerCase(), password);
+      const cred = await signInWithEmailAndPassword(auth, cleanEmail, password);
       if (cred.user.emailVerified) {
         const draft = loadCachedRegDraft(cred.user.uid);
         await persistUserDocsFromDraft(cred.user, draft);
@@ -1283,9 +1825,18 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
     } catch (err: unknown) {
       const code = (err as { code?: string })?.code;
       if (code === 'auth/operation-not-allowed') {
-        throw new Error(
-          'Email/Password login is disabled in Firebase Console. Enable Authentication -> Sign-in method -> Email/Password in your Firebase project.'
-        );
+        const res = await fetch('/api/auth/local/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ gmail: cleanEmail, password }),
+        });
+        const json = await res.json().catch(() => ({}));
+        if (!res.ok || !json.account) {
+          throw new Error(json.error || 'Invalid Gmail or password.');
+        }
+        activateLocalAppAccountSession(json.account);
+        pushToast('success', 'Welcome back to Veri-Fi', `Signed in as ${json.account.nickname || json.account.name}.`);
+        return;
       }
       if (
         code === 'auth/invalid-credential' ||
@@ -1299,8 +1850,18 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
   };
 
   const requestPasswordReset = async (email: string) => {
-    await sendPasswordResetEmail(auth, email);
-    pushToast('success', 'Password reset email sent', `Check ${email} for recovery instructions.`);
+    try {
+      await sendPasswordResetEmail(auth, email);
+      pushToast('success', 'Password reset email sent', `Check ${email} for recovery instructions.`);
+    } catch (err: unknown) {
+      const code = (err as { code?: string })?.code;
+      if (code === 'auth/operation-not-allowed') {
+        throw new Error(
+          'Password reset emails require Email/Password to be enabled in Firebase Console, or you can use Sign in with Google below.'
+        );
+      }
+      throw err;
+    }
   };
 
   const resendVerificationEmail = async () => {
@@ -1337,6 +1898,15 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
   };
 
   const logout = async () => {
+    clearGmailAccessToken();
+    setGmailAccessTokenState(null);
+    if (typeof window !== 'undefined') {
+      try {
+        localStorage.removeItem('verifi_app_session');
+      } catch {
+        // ignore
+      }
+    }
     if (authMode === 'firebase') {
       await signOut(auth);
     }
@@ -1359,6 +1929,9 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
       stakeSol: input.stakeSol,
       availableLamports: wallet.availableLamports,
       expiresAtIso: input.expiresAt,
+      hasDeadline: input.hasDeadline,
+      invitedUid: input.invitedUid,
+      creatorUid: currentUser.uid,
     });
     if (!validation.ok) {
       pushToast('error', 'Cannot publish challenge', validation.error);
@@ -1366,8 +1939,11 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
     }
 
     const challengeId = `chl_${Date.now().toString(36)}`;
-    let escrowPda = `Pda_${challengeId}`;
-    let vaultPda = `Vault_${challengeId}`;
+    const simFallback = deriveSimulatedEscrowPda(challengeId);
+    let escrowPda = simFallback.challengePda;
+    let vaultPda = simFallback.vaultPda;
+    const isSimExec =
+      authMode === 'demo' || devnetInfo.adapterMode === 'simulated' || !devnetInfo.solanaConfigured;
 
     try {
       const pdaRes = await fetch('/api/solana/derive-escrow-pda', {
@@ -1384,14 +1960,18 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
         vaultPda = pdaJson.vaultPda;
       }
     } catch {
-      // Fallback deterministic string
+      // Keep simulated deterministic PDA
     }
 
     const nowIso = new Date().toISOString();
+    const initialStatus = input.invitedUid ? 'Awaiting Acceptance' : 'Open';
     const newChallenge: Challenge = {
       id: challengeId,
       creatorId: currentUser.uid,
       creatorUsername: currentUser.username,
+      invitedUid: input.invitedUid,
+      invitedUsername: input.invitedUsername,
+      hasDeadline: validation.hasDeadline,
       category: validation.category,
       title: input.title.trim(),
       description: input.description.trim(),
@@ -1399,14 +1979,14 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
       rules: input.rules.trim(),
       stakeLamports: validation.stakeLamports,
       verificationMethod: input.verificationMethod,
-      status: 'Open',
+      status: initialStatus,
       escrowPda,
       vaultPda,
-      expiresAt: input.expiresAt,
+      expiresAt: validation.expiresAtIso,
       createdAt: nowIso,
       updatedAt: nowIso,
       evidence: [],
-      isDemoData: authMode === 'demo',
+      isDemoData: isSimExec,
     };
 
     if (authMode === 'firebase' && firebaseUser?.emailVerified) {
@@ -1415,6 +1995,8 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
           id: challengeId,
           creatorId: currentUser.uid,
           creatorUsername: currentUser.username,
+          ...(input.invitedUid ? { invitedUid: input.invitedUid, invitedUsername: input.invitedUsername || '' } : {}),
+          hasDeadline: validation.hasDeadline,
           category: validation.category,
           title: newChallenge.title,
           description: newChallenge.description,
@@ -1422,9 +2004,9 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
           rules: newChallenge.rules,
           stakeLamports: validation.stakeLamports,
           verificationMethod: newChallenge.verificationMethod,
-          status: 'Open',
+          status: initialStatus,
           escrowPda,
-          expiresAt: Timestamp.fromDate(new Date(input.expiresAt)),
+          expiresAt: Timestamp.fromDate(new Date(validation.expiresAtIso)),
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
@@ -1448,15 +2030,25 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
         grossLamports: validation.stakeLamports,
         appFeeLamports: 0,
         netLamports: validation.stakeLamports,
-        status: 'confirmed',
+        status: isSimExec ? 'simulated' : 'confirmed',
+        isSimulated: isSimExec,
+        txSignature: isSimExec ? createSimulatedTxId('sim_escrow_lock') : undefined,
         idempotencyKey: `lock_${challengeId}_${currentUser.uid}`,
         challengeId,
-        note: `Stake locked in Escrow PDA (${escrowPda.slice(0, 10)}...)`,
+        note: isSimExec
+          ? `[SIMULATED DEMO] Simulated escrow lock (${escrowPda.slice(0, 14)}...)`
+          : `Stake locked in Escrow PDA (${escrowPda.slice(0, 10)}...)`,
         createdAt: nowIso,
       },
       ...prev,
     ]);
-    pushToast('success', 'Challenge published', `${input.stakeSol} SOL locked in challenge escrow.`);
+    pushToast(
+      'success',
+      input.invitedUid ? `Invite sent to @${input.invitedUsername}` : 'Challenge published',
+      isSimExec
+        ? `${input.stakeSol} DEMO SOL locked in Simulated Escrow (not an on-chain tx).`
+        : `${input.stakeSol} SOL locked in challenge escrow.`
+    );
     return newChallenge;
   };
 
@@ -1503,6 +2095,12 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
       lockedLamports: prev.lockedLamports + target.stakeLamports,
       updatedAt: nowIso,
     }));
+    const isSimExec =
+      authMode === 'demo' ||
+      devnetInfo.adapterMode === 'simulated' ||
+      !devnetInfo.solanaConfigured ||
+      Boolean(target.isDemoData);
+
     setLedger((prev) => [
       {
         id: `led_${Date.now()}`,
@@ -1511,15 +2109,53 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
         grossLamports: target.stakeLamports,
         appFeeLamports: 0,
         netLamports: target.stakeLamports,
-        status: 'confirmed',
+        status: isSimExec ? 'simulated' : 'confirmed',
+        isSimulated: isSimExec,
+        txSignature: isSimExec ? createSimulatedTxId('sim_escrow_accept') : undefined,
         idempotencyKey: `accept_${challengeId}_${currentUser.uid}`,
         challengeId,
-        note: `Matched stake for "${target.title}"`,
+        note: isSimExec
+          ? `[SIMULATED DEMO] Matched simulated stake for "${target.title}"`
+          : `Matched stake for "${target.title}"`,
         createdAt: nowIso,
       },
       ...prev,
     ]);
-    pushToast('success', 'Challenge accepted', 'Both stakes are now locked in Solana PDA escrow.');
+    pushToast(
+      'success',
+      'Challenge accepted',
+      isSimExec
+        ? 'Both stakes matched in Simulated Escrow (DEMO MODE).'
+        : 'Both stakes are now locked in Solana PDA escrow.'
+    );
+    return true;
+  };
+
+  const rejectChallenge = async (challengeId: string): Promise<boolean> => {
+    const target = challenges.find((c) => c.id === challengeId);
+    if (!target) return false;
+    const check = canRejectChallenge(target, currentUser.uid);
+    if (!check.ok) {
+      pushToast('error', 'Cannot decline challenge', check.error);
+      return false;
+    }
+
+    const nowIso = new Date().toISOString();
+    if (authMode === 'firebase' && firebaseUser?.emailVerified) {
+      try {
+        await updateDoc(doc(db, 'challenges', challengeId), {
+          status: 'Cancelled',
+          updatedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `challenges/${challengeId}`);
+      }
+    }
+
+    setChallenges((prev) =>
+      prev.map((c) => (c.id === challengeId ? { ...c, status: 'Cancelled', updatedAt: nowIso } : c))
+    );
+    pushToast('info', 'Challenge declined', 'The direct invite was declined and creator stake released.');
     return true;
   };
 
@@ -1553,6 +2189,12 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
       lockedLamports: Math.max(0, prev.lockedLamports - target.stakeLamports),
       updatedAt: nowIso,
     }));
+    const isSimExec =
+      authMode === 'demo' ||
+      devnetInfo.adapterMode === 'simulated' ||
+      !devnetInfo.solanaConfigured ||
+      Boolean(target.isDemoData);
+
     setLedger((prev) => [
       {
         id: `led_${Date.now()}`,
@@ -1561,10 +2203,14 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
         grossLamports: target.stakeLamports,
         appFeeLamports: 0,
         netLamports: target.stakeLamports,
-        status: 'confirmed',
+        status: isSimExec ? 'simulated' : 'confirmed',
+        isSimulated: isSimExec,
+        txSignature: isSimExec ? createSimulatedTxId('sim_escrow_refund') : undefined,
         idempotencyKey: `cancel_${challengeId}_${currentUser.uid}`,
         challengeId,
-        note: `Cancelled open challenge "${target.title}" and refunded stake`,
+        note: isSimExec
+          ? `[SIMULATED DEMO] Cancelled "${target.title}" and refunded simulated stake`
+          : `Cancelled open challenge "${target.title}" and refunded stake`,
         createdAt: nowIso,
       },
       ...prev,
@@ -1661,6 +2307,11 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
         updatedAt: nowIso,
       }));
       if (userWon) {
+        const isSimExec =
+          authMode === 'demo' ||
+          devnetInfo.adapterMode === 'simulated' ||
+          !devnetInfo.solanaConfigured ||
+          Boolean(target.isDemoData);
         setLedger((prev) => [
           {
             id: `led_${Date.now()}`,
@@ -1669,10 +2320,14 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
             grossLamports: poolLamports,
             appFeeLamports: 0,
             netLamports: poolLamports,
-            status: 'confirmed',
+            status: isSimExec ? 'simulated' : 'confirmed',
+            isSimulated: isSimExec,
+            txSignature: isSimExec ? createSimulatedTxId('sim_escrow_payout') : undefined,
             idempotencyKey: `payout_${challengeId}_${winnerId}`,
             challengeId,
-            note: `Authorized escrow settlement: ${reason}`,
+            note: isSimExec
+              ? `[SIMULATED DEMO] Simulated escrow settlement: ${reason}`
+              : `Authorized escrow settlement: ${reason}`,
             createdAt: nowIso,
           },
           ...prev,
@@ -1771,6 +2426,22 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
       pushToast('error', 'Transaction signature required');
       return false;
     }
+    if (!devnetInfo.rpcConfigured || !devnetInfo.solanaConfigured) {
+      pushToast(
+        'error',
+        'Live Solana Devnet RPC unconfigured',
+        'Configure SOLANA_RPC_URL and SOLANA_PROGRAM_ID to verify on-chain Devnet deposits. In DEMO MODE, use the pre-seeded Simulated balance.'
+      );
+      return false;
+    }
+    if (cleanSig.startsWith('sim_') || cleanSig.startsWith('SIM_')) {
+      pushToast(
+        'error',
+        'Simulated ID rejected',
+        'Simulated transaction IDs cannot be verified as confirmed Solana Devnet deposits.'
+      );
+      return false;
+    }
     const idempotencyKey = `dep_${cleanSig}`;
     try {
       const res = await fetch('/api/solana/verify-transaction', {
@@ -1834,6 +2505,8 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
 
     const nowIso = new Date().toISOString();
     const idempotencyKey = `wd_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    const isSimExec =
+      authMode === 'demo' || devnetInfo.adapterMode === 'simulated' || !devnetInfo.solanaConfigured;
 
     setWallet((prev) => ({
       ...prev,
@@ -1849,18 +2522,22 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
         grossLamports: breakdown.grossLamports,
         appFeeLamports: breakdown.appFeeLamports,
         netLamports: breakdown.netLamports,
-        status: 'confirmed',
+        status: isSimExec ? 'simulated' : 'confirmed',
+        isSimulated: isSimExec,
+        txSignature: isSimExec ? createSimulatedTxId('sim_wd') : undefined,
         idempotencyKey,
         counterparty: destinationPubkey.trim(),
-        note: `App Fee: ${breakdown.appFeePercent}% (${breakdown.appFeeSol.toFixed(4)} SOL) -> Admin Treasury; Net ${breakdown.netSol.toFixed(4)} SOL`,
+        note: isSimExec
+          ? `[SIMULATED DEMO] App Fee: ${breakdown.appFeePercent}% (${breakdown.appFeeSol.toFixed(4)} DEMO SOL); Simulated net ${breakdown.netSol.toFixed(4)} DEMO SOL`
+          : `App Fee: ${breakdown.appFeePercent}% (${breakdown.appFeeSol.toFixed(4)} SOL) -> Admin Treasury; Net ${breakdown.netSol.toFixed(4)} SOL`,
         createdAt: nowIso,
       },
       ...prev,
     ]);
     pushToast(
       'success',
-      'Withdrawal processed',
-      `Net ${breakdown.netSol.toFixed(4)} SOL sent; App Fee (${breakdown.appFeePercent}%): ${breakdown.appFeeSol.toFixed(4)} SOL.`
+      isSimExec ? 'Simulated withdrawal recorded (DEMO)' : 'Withdrawal processed',
+      `Net ${breakdown.netSol.toFixed(4)} ${isSimExec ? 'DEMO SOL' : 'SOL'}; App Fee (${breakdown.appFeePercent}%): ${breakdown.appFeeSol.toFixed(4)}.`
     );
     return true;
   };
@@ -1909,6 +2586,9 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
     }
 
     const nowIso = new Date().toISOString();
+    const isSimExec =
+      authMode === 'demo' || devnetInfo.adapterMode === 'simulated' || !devnetInfo.solanaConfigured;
+
     setWallet((prev) => ({
       ...prev,
       availableLamports: prev.availableLamports - check.amountLamports,
@@ -1922,15 +2602,25 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
         grossLamports: check.amountLamports,
         appFeeLamports: 0,
         netLamports: check.amountLamports,
-        status: 'confirmed',
+        status: isSimExec ? 'simulated' : 'confirmed',
+        isSimulated: isSimExec,
+        txSignature: isSimExec ? createSimulatedTxId('sim_txf') : undefined,
         idempotencyKey,
         counterparty: `@${recipient.username}`,
-        note: note?.trim() || `Internal App Wallet transfer to @${recipient.username}`,
+        note:
+          note?.trim() ||
+          (isSimExec
+            ? `[SIMULATED DEMO] Internal transfer to @${recipient.username}`
+            : `Internal App Wallet transfer to @${recipient.username}`),
         createdAt: nowIso,
       },
       ...prev,
     ]);
-    pushToast('success', 'Internal transfer complete', `Sent ${amountSol.toFixed(4)} SOL to @${recipient.username}.`);
+    pushToast(
+      'success',
+      isSimExec ? 'Simulated internal transfer recorded' : 'Internal transfer complete',
+      `Sent ${amountSol.toFixed(4)} ${isSimExec ? 'DEMO SOL' : 'SOL'} to @${recipient.username}.`
+    );
     return true;
   };
 
@@ -1965,6 +2655,11 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
       challengeId?: string;
       challengeTitle?: string;
       challengeStakeSol?: number;
+      marketId?: string;
+      marketTitle?: string;
+      predictionId?: string;
+      predictionSide?: 'YES' | 'NO';
+      predictionConfidence?: number;
     }
   ) => {
     const conv = conversations.find((c) => c.id === conversationId);
@@ -1987,6 +2682,11 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
       challengeId: input.challengeId,
       challengeTitle: input.challengeTitle,
       challengeStakeSol: input.challengeStakeSol,
+      marketId: input.marketId,
+      marketTitle: input.marketTitle,
+      predictionId: input.predictionId,
+      predictionSide: input.predictionSide,
+      predictionConfidence: input.predictionConfidence,
       readBy: [currentUser.uid],
       reported: false,
       createdAt: nowIso,
@@ -1997,6 +2697,28 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
       prev.map((c) =>
         c.id === conversationId ? { ...c, lastMessageText: msg.body.slice(0, 120), updatedAt: nowIso } : c
       )
+    );
+  };
+
+  const shareToUserChat = async (
+    peerUid: string,
+    input: {
+      kind: 'prediction_card' | 'market_share';
+      body: string;
+      marketId: string;
+      marketTitle: string;
+      predictionId?: string;
+      predictionSide?: 'YES' | 'NO';
+      predictionConfidence?: number;
+    }
+  ) => {
+    const convId = startConversationWith(peerUid);
+    await sendChatMessage(convId, input);
+    const peer = users.find((u) => u.uid === peerUid);
+    pushToast(
+      'success',
+      input.kind === 'prediction_card' ? 'Prediction card shared' : 'Market shared',
+      `Sent to ${peer?.nickname || `@${peer?.username || 'member'}`} in Messages.`
     );
   };
 
@@ -2234,10 +2956,359 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
     pushToast('success', 'Official movie outcome published');
   };
 
+  const adminModerateComment = (
+    commentId: string,
+    moderationStatus: 'visible' | 'flagged' | 'hidden',
+    reportId?: string
+  ) => {
+    if (!currentUser.isAdmin) return;
+    setMarketComments((prev) =>
+      prev.map((c) => (c.id === commentId ? { ...c, moderationStatus } : c))
+    );
+    if (reportId) {
+      setCommentReports((prev) =>
+        prev.map((r) => (r.id === reportId ? { ...r, status: 'reviewed' } : r))
+      );
+    }
+    setAuditLogs((prev) => [
+      {
+        id: `aud_${Date.now()}`,
+        adminUid: currentUser.uid,
+        adminEmail: currentUser.email || 'admin@verifi.app',
+        action: 'COMMENT_MODERATED',
+        targetId: commentId,
+        details: `Set comment visibility to ${moderationStatus}.`,
+        createdAt: new Date().toISOString(),
+      },
+      ...prev,
+    ]);
+    pushToast('success', 'Comment moderation saved');
+  };
+
+  const adminUpdateMarketSchedule = (
+    marketId: string,
+    patch: {
+      openingTime?: string;
+      closingTime?: string;
+      resolutionDeadline?: string;
+      status?: 'Open' | 'Closed';
+      featured?: boolean;
+    }
+  ) => {
+    if (!currentUser.isAdmin) return;
+    setFirestoreMarketMeta((prev) => ({
+      ...prev,
+      [marketId]: {
+        ...(prev[marketId] || {}),
+        ...(patch.openingTime !== undefined ? { openingTime: patch.openingTime } : {}),
+        ...(patch.closingTime !== undefined ? { closingTime: patch.closingTime } : {}),
+        ...(patch.resolutionDeadline !== undefined
+          ? { resolutionDeadline: patch.resolutionDeadline }
+          : {}),
+        ...(patch.status !== undefined ? { status: patch.status } : {}),
+        ...(patch.featured !== undefined ? { featured: patch.featured } : {}),
+      },
+    }));
+    setAuditLogs((prev) => [
+      {
+        id: `aud_${Date.now()}`,
+        adminUid: currentUser.uid,
+        adminEmail: currentUser.email || 'admin@verifi.app',
+        action: 'MARKET_SCHEDULE_UPDATED',
+        targetId: marketId,
+        details: `Updated display schedule/visibility (${JSON.stringify(patch)}). On-chain outcome remains locked.`,
+        createdAt: new Date().toISOString(),
+      },
+      ...prev,
+    ]);
+    pushToast('success', 'Market schedule updated');
+  };
+
+  const adminToggleApprovedSource = (sourceId: string) => {
+    if (!currentUser.isAdmin) return;
+    setApprovedSources((prev) =>
+      prev.map((s) => (s.id === sourceId ? { ...s, active: !s.active } : s))
+    );
+    pushToast('success', 'Resolution source updated');
+  };
+
+  const adminAddApprovedSource = (
+    name: string,
+    domain: string,
+    cats: PredictionCategoryId[]
+  ) => {
+    if (!currentUser.isAdmin) return;
+    if (!name.trim() || !domain.trim()) return;
+    const id = `src_${Date.now().toString(36)}`;
+    setApprovedSources((prev) => [
+      {
+        id,
+        name: name.trim(),
+        domain: domain.trim(),
+        categories: cats.length > 0 ? cats : ['community'],
+        active: true,
+      },
+      ...prev,
+    ]);
+    pushToast('success', 'Approved resolution source added');
+  };
+
+  // CrowdCall Actions (Call First, Reveal Later)
+  const submitCrowdCallPrediction = async (input: {
+    marketId: string;
+    side: CrowdCallSide;
+    confidence: number;
+    rationale?: string;
+    visibility?: 'public' | 'group';
+    groupId?: string;
+  }): Promise<CrowdCallPrediction | null> => {
+    const market = markets.find((m) => m.id === input.marketId);
+    if (!market) {
+      pushToast('error', 'Market not found');
+      return null;
+    }
+    try {
+      const res = await fetch('/api/crowdcall/predict', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          marketId: market.id,
+          marketTitle: market.title,
+          marketCategory: market.category,
+          marketClosingTime: market.closingTime,
+          marketResolved: market.resolved,
+          userId: currentUser.uid,
+          username: currentUser.username,
+          nickname: currentUser.nickname,
+          userAvatarUrl: currentUser.avatarUrl,
+          side: input.side,
+          confidence: input.confidence,
+          rationale: input.rationale,
+          visibility: input.visibility || 'public',
+          groupId: input.groupId,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        pushToast('error', 'Cannot submit CrowdCall', json.error || 'Validation error');
+        return null;
+      }
+      const created = json.prediction as CrowdCallPrediction;
+      setCrowdCallPredictions((prev) => [
+        created,
+        ...prev.filter((p) => p.id !== created.id),
+      ]);
+
+      if (authMode === 'firebase' && firebaseUser?.emailVerified) {
+        try {
+          await setDoc(doc(db, 'crowdcall_predictions', created.id), {
+            ...created,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        } catch (err) {
+          handleFirestoreError(err, OperationType.CREATE, `crowdcall_predictions/${created.id}`);
+        }
+      }
+
+      pushToast(
+        'success',
+        `CrowdCall locked: ${created.originalSide} (${created.originalConfidence}%)`,
+        'Crowd consensus is now revealed and compared against pm-AMM odds.'
+      );
+      return created;
+    } catch (err) {
+      pushToast(
+        'error',
+        'CrowdCall submission failed',
+        err instanceof Error ? err.message : 'Network error'
+      );
+      return null;
+    }
+  };
+
+  const updateCrowdCallStance = async (input: {
+    predictionId: string;
+    side: CrowdCallSide;
+    confidence: number;
+    note?: string;
+  }): Promise<CrowdCallPrediction | null> => {
+    const existing = crowdCallPredictions.find((p) => p.id === input.predictionId);
+    const market = existing ? markets.find((m) => m.id === existing.marketId) : undefined;
+    try {
+      const res = await fetch('/api/crowdcall/predict/update', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          predictionId: input.predictionId,
+          userId: currentUser.uid,
+          side: input.side,
+          confidence: input.confidence,
+          note: input.note,
+          marketClosingTime: market?.closingTime,
+          marketResolved: market?.resolved,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        pushToast('error', 'Cannot update stance', json.error || 'Update blocked');
+        return null;
+      }
+      const updated = json.prediction as CrowdCallPrediction;
+      setCrowdCallPredictions((prev) =>
+        prev.map((p) => (p.id === updated.id ? updated : p))
+      );
+
+      if (authMode === 'firebase' && firebaseUser?.emailVerified) {
+        try {
+          await updateDoc(doc(db, 'crowdcall_predictions', updated.id), {
+            currentSide: updated.currentSide,
+            currentConfidence: updated.currentConfidence,
+            versions: updated.versions,
+            updatedAt: serverTimestamp(),
+          });
+        } catch (err) {
+          handleFirestoreError(err, OperationType.UPDATE, `crowdcall_predictions/${updated.id}`);
+        }
+      }
+
+      pushToast(
+        'success',
+        `Recorded Stance Version v${updated.versions.length}`,
+        'Your original call and timestamp remain permanently preserved.'
+      );
+      return updated;
+    } catch (err) {
+      pushToast(
+        'error',
+        'Failed to save stance update',
+        err instanceof Error ? err.message : 'Network error'
+      );
+      return null;
+    }
+  };
+
+  const createPredictionGroup = async (input: {
+    name: string;
+    description: string;
+    category: PredictionCategoryId | 'all';
+    privacy: 'public' | 'private';
+  }): Promise<PredictionGroup | null> => {
+    try {
+      const res = await fetch('/api/crowdcall/groups', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ...input,
+          ownerUid: currentUser.uid,
+          ownerUsername: currentUser.username,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        pushToast('error', 'Could not create group', json.error || 'Invalid group details');
+        return null;
+      }
+      const group = json.group as PredictionGroup;
+      setPredictionGroups((prev) => [group, ...prev]);
+
+      if (authMode === 'firebase' && firebaseUser?.emailVerified) {
+        try {
+          await setDoc(doc(db, 'prediction_groups', group.id), {
+            id: group.id,
+            name: group.name,
+            description: group.description,
+            category: group.category,
+            privacy: group.privacy,
+            ownerUid: group.ownerUid,
+            ownerUsername: group.ownerUsername,
+            memberCount: group.memberCount,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          await setDoc(doc(db, 'prediction_groups', group.id, 'members', currentUser.uid), {
+            uid: currentUser.uid,
+            username: currentUser.username,
+            role: 'owner',
+            joinedAt: serverTimestamp(),
+          });
+        } catch (err) {
+          handleFirestoreError(err, OperationType.CREATE, `prediction_groups/${group.id}`);
+        }
+      }
+
+      pushToast(
+        'success',
+        `${group.privacy === 'private' ? 'Private' : 'Public'} prediction group created`,
+        group.inviteCode ? `Share invite code: ${group.inviteCode}` : undefined
+      );
+      return group;
+    } catch (err) {
+      pushToast(
+        'error',
+        'Group creation failed',
+        err instanceof Error ? err.message : 'Network error'
+      );
+      return null;
+    }
+  };
+
+  const joinPredictionGroup = async (input: {
+    groupId: string;
+    inviteCode?: string;
+  }): Promise<boolean> => {
+    try {
+      const res = await fetch(`/api/crowdcall/groups/${encodeURIComponent(input.groupId)}/join`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          userId: currentUser.uid,
+          inviteCode: input.inviteCode,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        pushToast('error', 'Cannot join group', json.error || 'Access denied');
+        return false;
+      }
+      const updated = json.group as PredictionGroup;
+      setPredictionGroups((prev) =>
+        prev.map((g) => (g.id === updated.id ? updated : g))
+      );
+
+      if (authMode === 'firebase' && firebaseUser?.emailVerified) {
+        try {
+          await setDoc(doc(db, 'prediction_groups', updated.id, 'members', currentUser.uid), {
+            uid: currentUser.uid,
+            username: currentUser.username,
+            role: 'member',
+            joinedAt: serverTimestamp(),
+          });
+        } catch (err) {
+          handleFirestoreError(
+            err,
+            OperationType.CREATE,
+            `prediction_groups/${updated.id}/members/${currentUser.uid}`
+          );
+        }
+      }
+
+      pushToast('success', `Joined ${updated.name}`);
+      return true;
+    } catch (err) {
+      pushToast(
+        'error',
+        'Failed to join group',
+        err instanceof Error ? err.message : 'Network error'
+      );
+      return false;
+    }
+  };
+
   // Prediction Market Actions (PREDICT pm-AMM on Solana Devnet)
-  const openMarketDetail = (marketId: string) => {
+  const openMarketDetail = (marketId: string, tab: NavTab = 'market_detail') => {
     setSelectedMarketId(marketId);
-    setActiveTab('market_detail');
+    setActiveTab(tab);
   };
 
   const appendMarketAudit = async (entry: Omit<MarketAuditEntry, 'id' | 'createdAt'>) => {
@@ -2266,19 +3337,29 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
-  const recordVerifiedMarketTrade = async (trade: Omit<MarketTradeRecord, 'id' | 'explorerUrl' | 'status' | 'createdAt'>) => {
+  const recordVerifiedMarketTrade = async (
+    trade: Omit<MarketTradeRecord, 'id' | 'explorerUrl' | 'status' | 'createdAt'> & {
+      status?: 'confirmed' | 'simulated';
+      isSimulated?: boolean;
+      explorerUrl?: string;
+    }
+  ) => {
     const id = `mtr_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
     const nowIso = new Date().toISOString();
+    const simulated = Boolean(trade.isSimulated || trade.status === 'simulated');
     const rec: MarketTradeRecord = {
       id,
       ...trade,
-      explorerUrl: `https://explorer.solana.com/tx/${trade.txSignature}?cluster=devnet`,
-      status: 'confirmed',
+      explorerUrl: simulated
+        ? undefined
+        : trade.explorerUrl || `https://explorer.solana.com/tx/${trade.txSignature}?cluster=devnet`,
+      status: simulated ? 'simulated' : 'confirmed',
+      isSimulated: simulated,
       createdAt: nowIso,
     };
     setMarketTrades((prev) => [rec, ...prev]);
 
-    if (authMode === 'firebase' && firebaseUser?.emailVerified) {
+    if (!simulated && authMode === 'firebase' && firebaseUser?.emailVerified) {
       try {
         await setDoc(doc(db, 'market_trades', id), {
           id,
@@ -2307,8 +3388,13 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
     description: string;
     category: PredictionCategoryId;
     closingTimeIso: string;
+    openingTimeIso?: string;
+    resolutionDeadlineIso?: string;
+    imageUrl?: string;
     resolutionRules: string;
     evidenceSource: string;
+    approvedSourceId?: string;
+    approvedSourceLabel?: string;
     resolverRole: ResolverRole;
     disputeWindowHours: number;
     collateralMint?: string;
@@ -2324,6 +3410,9 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
       resolutionRules: input.resolutionRules,
       evidenceSource: input.evidenceSource,
       closingTimeIso: input.closingTimeIso,
+      openingTimeIso: input.openingTimeIso,
+      resolutionDeadlineIso: input.resolutionDeadlineIso,
+      imageUrl: input.imageUrl,
       initialLiquidityUsdc: input.initialLiquidityUsdc,
       initialProbPct: input.initialProbPct,
       feeBps: input.feeBps,
@@ -2333,22 +3422,67 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
       return null;
     }
 
-    if (!currentUser.connectedSolanaPubkey || !currentUser.walletProvider) {
+    const useSimulated =
+      !devnetInfo.pmAmmConfigured ||
+      !devnetInfo.rpcUrl ||
+      !devnetInfo.usdcMint ||
+      !currentUser.connectedSolanaPubkey ||
+      !currentUser.walletProvider;
+
+    if (useSimulated) {
+      const maxId = markets.reduce((acc, m) => Math.max(acc, m.onChainMarketId || 1000), 1000);
+      const simRes = executeSimulatedCreateMarket({
+        nextNumId: maxId + 1,
+        wallet: simulatedWallet,
+        creatorUid: currentUser.uid,
+        creatorUsername: currentUser.username,
+        title: input.title,
+        description: input.description,
+        category: input.category,
+        closingTimeIso: input.closingTimeIso,
+        resolutionRules: input.resolutionRules,
+        evidenceSource: input.evidenceSource,
+        initialLiquidityUsdc: input.initialLiquidityUsdc,
+        initialProbPct: input.initialProbPct,
+        feeBps: input.feeBps,
+        isDynamic: input.isDynamic,
+        imageUrl: input.imageUrl,
+      });
+      if (!simRes.ok) {
+        pushToast('error', 'Simulated market creation blocked', simRes.error);
+        return null;
+      }
+
+      setSimulatedWallet(simRes.updatedWallet);
+      setMarkets((prev) => [simRes.market, ...prev]);
+      setPmAmmMarketCount((c) => c + 1);
+      setMarketTrades((prev) => [simRes.trade, ...prev]);
+      await appendMarketAudit({
+        marketId: simRes.market.id,
+        onChainMarketId: simRes.market.onChainMarketId,
+        actorUid: currentUser.uid,
+        actorLabel: `@${currentUser.username}`,
+        actorRole: input.resolverRole,
+        action: 'MARKET_CREATED',
+        details: `[SIMULATED DEMO] Created simulated pm-AMM market #${simRes.market.onChainMarketId} with ${input.initialLiquidityUsdc} DEMO USDC.`,
+        txSignature: simRes.trade.txSignature,
+      });
       pushToast(
-        'error',
-        'Connect Phantom or Solflare on Devnet',
-        'Creating a prediction market requires signing a real Solana Devnet create_market + initialize_pool transaction.'
+        'success',
+        'DEMO prediction market created (SIMULATED)',
+        `Created with ${input.initialLiquidityUsdc} DEMO USDC — no live Solana Devnet transaction sent.`
       );
-      return null;
+      openMarketDetail(simRes.market.id);
+      return simRes.market;
     }
 
     const resolutionTimeUnix = Math.floor(Date.parse(input.closingTimeIso) / 1000);
-    const collateralMint = input.collateralMint || DEVNET_USDC_MINT;
+    const collateralMint = input.collateralMint || devnetInfo.usdcMint!;
 
     try {
       const txResult = await createPmAmmMarketAndPoolTx({
-        providerName: currentUser.walletProvider,
-        authorityPubkeyStr: currentUser.connectedSolanaPubkey,
+        providerName: currentUser.walletProvider!,
+        authorityPubkeyStr: currentUser.connectedSolanaPubkey!,
         title: input.title.trim(),
         resolutionTimeUnix,
         collateralMintStr: collateralMint,
@@ -2356,6 +3490,7 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
         feeBps: input.feeBps,
         initialProbPct: input.initialProbPct,
         isDynamic: input.isDynamic,
+        runtimeCfg: pmAmmRuntimeConfig,
       });
 
       await fetch('/api/markets/verify-tx', {
@@ -2384,7 +3519,14 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
             title: input.title.trim(),
             description: input.description.trim(),
             category: input.category,
+            ...(input.imageUrl?.trim() ? { imageUrl: input.imageUrl.trim() } : {}),
+            ...(input.openingTimeIso ? { openingTime: Timestamp.fromDate(new Date(input.openingTimeIso)) } : {}),
             closingTime: Timestamp.fromDate(new Date(input.closingTimeIso)),
+            ...(input.resolutionDeadlineIso
+              ? { resolutionDeadline: Timestamp.fromDate(new Date(input.resolutionDeadlineIso)) }
+              : {}),
+            ...(input.approvedSourceId ? { approvedSourceId: input.approvedSourceId } : {}),
+            ...(input.approvedSourceLabel ? { approvedSourceLabel: input.approvedSourceLabel } : {}),
             resolutionRules: input.resolutionRules.trim(),
             evidenceSource: input.evidenceSource.trim(),
             resolverRole: input.resolverRole,
@@ -2405,6 +3547,11 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
         [marketId]: {
           description: input.description.trim(),
           category: input.category,
+          imageUrl: input.imageUrl?.trim(),
+          openingTime: input.openingTimeIso,
+          resolutionDeadline: input.resolutionDeadlineIso,
+          approvedSourceId: input.approvedSourceId,
+          approvedSourceLabel: input.approvedSourceLabel,
           resolutionRules: input.resolutionRules.trim(),
           evidenceSource: input.evidenceSource.trim(),
           resolverRole: input.resolverRole,
@@ -2421,13 +3568,15 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
         marketTitle: input.title.trim(),
         traderUid: currentUser.uid,
         traderUsername: currentUser.username,
-        walletPubkey: currentUser.connectedSolanaPubkey,
+        walletPubkey: currentUser.connectedSolanaPubkey!,
         action: 'create_market',
         collateralAmountRaw: Math.floor(input.initialLiquidityUsdc * TOKEN_DECIMALS_FACTOR),
         sharesAmountRaw: 0,
         feeAmountRaw: 0,
         impliedProbabilityAfter: input.initialProbPct / 100,
         txSignature: txResult.signature,
+        status: 'confirmed',
+        isSimulated: false,
       });
 
       await appendMarketAudit({
@@ -2455,13 +3604,18 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
         collateralMint,
         collateralSymbol: 'USDC',
         collateralDecimals: 6,
-        authorityPubkey: currentUser.connectedSolanaPubkey,
+        authorityPubkey: currentUser.connectedSolanaPubkey!,
         creatorUid: currentUser.uid,
         creatorUsername: currentUser.username,
         title: input.title.trim(),
         description: input.description.trim(),
         category: input.category,
+        imageUrl: input.imageUrl?.trim(),
+        openingTime: input.openingTimeIso,
         closingTime: input.closingTimeIso,
+        resolutionDeadline: input.resolutionDeadlineIso,
+        approvedSourceId: input.approvedSourceId,
+        approvedSourceLabel: input.approvedSourceLabel,
         resolutionTimeUnix,
         resolutionRules: input.resolutionRules.trim(),
         evidenceSource: input.evidenceSource.trim(),
@@ -2485,6 +3639,8 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
         createdAt: nowIso,
         updatedAt: nowIso,
         onChainSynced: true,
+        isDemoData: false,
+        executionMode: 'solana_devnet',
       };
 
       pushToast(
@@ -2519,17 +3675,52 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
       pushToast('error', 'Market already resolved', 'Redeem winning shares in Portfolio or Market Details.');
       return false;
     }
-    if (!currentUser.connectedSolanaPubkey || !currentUser.walletProvider) {
-      pushToast(
-        'error',
-        'Connect Phantom or Solflare on Devnet',
-        'Trades execute directly against PREDICT pm-AMM on Solana Devnet using your connected wallet.'
-      );
-      return false;
-    }
     if (!Number.isFinite(input.amountUi) || input.amountUi <= 0) {
       pushToast('error', 'Enter a positive trade amount');
       return false;
+    }
+
+    const useSimulated =
+      market.executionMode === 'simulated' ||
+      market.isDemoData === true ||
+      !devnetInfo.pmAmmConfigured ||
+      !devnetInfo.rpcUrl ||
+      !currentUser.connectedSolanaPubkey ||
+      !currentUser.walletProvider;
+
+    if (useSimulated) {
+      const simOut =
+        input.mode === 'buy'
+          ? executeSimulatedBuy({
+              market,
+              wallet: simulatedWallet,
+              side: input.side,
+              collateralUi: input.amountUi,
+              traderUid: currentUser.uid,
+              traderUsername: currentUser.username,
+            })
+          : executeSimulatedSell({
+              market,
+              wallet: simulatedWallet,
+              side: input.side,
+              sharesUi: input.amountUi,
+              traderUid: currentUser.uid,
+              traderUsername: currentUser.username,
+            });
+      if (!simOut.ok) {
+        pushToast('error', 'Simulated trade blocked', simOut.error);
+        return false;
+      }
+
+      setMarkets((prev) => prev.map((m) => (m.id === market.id ? simOut.updatedMarket : m)));
+      setSimulatedWallet(simOut.updatedWallet);
+      setMarketTrades((prev) => [simOut.trade, ...prev]);
+      pushToast(
+        'success',
+        `Simulated ${input.mode.toUpperCase()} ${input.side.toUpperCase()} (DEMO)`,
+        `Updated simulated ${market.collateralSymbol} position — not an on-chain Solana tx.`
+      );
+      return true;
     }
 
     const effL = computeEffectiveLiquidityFloat({
@@ -2565,12 +3756,13 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
         const minSwapOutRaw = Math.floor(expectedSwapOut * 0.96);
 
         const sig = await executePmAmmBuyTx({
-          providerName: currentUser.walletProvider,
-          userPubkeyStr: currentUser.connectedSolanaPubkey,
+          providerName: currentUser.walletProvider!,
+          userPubkeyStr: currentUser.connectedSolanaPubkey!,
           market,
           side: input.side,
           collateralAmountRaw: quote.collateralInRaw,
           minSwapOutRaw,
+          runtimeCfg: pmAmmRuntimeConfig,
         });
 
         await fetch('/api/markets/verify-tx', {
@@ -2585,13 +3777,15 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
           marketTitle: market.title,
           traderUid: currentUser.uid,
           traderUsername: currentUser.username,
-          walletPubkey: currentUser.connectedSolanaPubkey,
+          walletPubkey: currentUser.connectedSolanaPubkey!,
           action: input.side === 'yes' ? 'buy_yes' : 'buy_no',
           collateralAmountRaw: quote.collateralInRaw,
           sharesAmountRaw: quote.expectedSharesRaw,
           feeAmountRaw: quote.feeRaw,
           impliedProbabilityAfter: input.side === 'yes' ? quote.probAfter : 1 - quote.probAfter,
           txSignature: sig,
+          status: 'confirmed',
+          isSimulated: false,
         });
 
         await refreshOnChainMarkets(true);
@@ -2622,12 +3816,13 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
         }
 
         const sig = await executePmAmmSellTx({
-          providerName: currentUser.walletProvider,
-          userPubkeyStr: currentUser.connectedSolanaPubkey,
+          providerName: currentUser.walletProvider!,
+          userPubkeyStr: currentUser.connectedSolanaPubkey!,
           market,
           side: input.side,
           swapKRaw: quote.optimalSwapKRaw,
           mergedPairsRaw: quote.mergedPairsRaw,
+          runtimeCfg: pmAmmRuntimeConfig,
         });
 
         await fetch('/api/markets/verify-tx', {
@@ -2642,13 +3837,15 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
           marketTitle: market.title,
           traderUid: currentUser.uid,
           traderUsername: currentUser.username,
-          walletPubkey: currentUser.connectedSolanaPubkey,
+          walletPubkey: currentUser.connectedSolanaPubkey!,
           action: input.side === 'yes' ? 'sell_yes' : 'sell_no',
           collateralAmountRaw: quote.expectedCollateralOutRaw,
           sharesAmountRaw: quote.sharesInRaw,
           feeAmountRaw: quote.feeRaw,
           impliedProbabilityAfter: input.side === 'yes' ? quote.probAfter : 1 - quote.probAfter,
           txSignature: sig,
+          status: 'confirmed',
+          isSimulated: false,
         });
 
         await refreshOnChainMarkets(true);
@@ -2674,18 +3871,45 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
     const market = markets.find((m) => m.id === marketId);
     if (!market) return false;
     if (!market.resolved) {
-      pushToast('error', 'Market not resolved yet', 'Redemption opens after on-chain outcome resolution.');
+      pushToast('error', 'Market not resolved yet', 'Redemption opens after outcome resolution.');
       return false;
     }
-    if (!currentUser.connectedSolanaPubkey || !currentUser.walletProvider) {
-      pushToast('error', 'Connect Phantom or Solflare to redeem winning shares');
-      return false;
+
+    const useSimulated =
+      market.executionMode === 'simulated' ||
+      market.isDemoData === true ||
+      !devnetInfo.pmAmmConfigured ||
+      !devnetInfo.rpcUrl ||
+      !currentUser.connectedSolanaPubkey ||
+      !currentUser.walletProvider;
+
+    if (useSimulated) {
+      const simOut = executeSimulatedRedeem({
+        market,
+        wallet: simulatedWallet,
+        traderUid: currentUser.uid,
+        traderUsername: currentUser.username,
+      });
+      if (!simOut.ok) {
+        pushToast('error', 'Simulated redemption unavailable', simOut.error);
+        return false;
+      }
+      setSimulatedWallet(simOut.updatedWallet);
+      setMarketTrades((prev) => [simOut.trade, ...prev]);
+      pushToast(
+        'success',
+        'Simulated winnings redeemed (DEMO)',
+        `+${(simOut.redeemedRaw / TOKEN_DECIMALS_FACTOR).toFixed(2)} DEMO USDC credited.`
+      );
+      return true;
     }
+
     try {
       const sig = await executePmAmmRedeemTx({
-        providerName: currentUser.walletProvider,
-        userPubkeyStr: currentUser.connectedSolanaPubkey,
+        providerName: currentUser.walletProvider!,
+        userPubkeyStr: currentUser.connectedSolanaPubkey!,
         market,
+        runtimeCfg: pmAmmRuntimeConfig,
       });
 
       await fetch('/api/markets/verify-tx', {
@@ -2703,13 +3927,15 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
         marketTitle: market.title,
         traderUid: currentUser.uid,
         traderUsername: currentUser.username,
-        walletPubkey: currentUser.connectedSolanaPubkey,
+        walletPubkey: currentUser.connectedSolanaPubkey!,
         action: 'redeem',
         collateralAmountRaw: winningSharesRaw,
         sharesAmountRaw: winningSharesRaw,
         feeAmountRaw: 0,
         impliedProbabilityAfter: market.winningOutcome ? 1 : 0,
         txSignature: sig,
+        status: 'confirmed',
+        isSimulated: false,
       });
 
       await refreshOnChainMarkets(true);
@@ -2735,6 +3961,58 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
     const market = markets.find((m) => m.id === input.marketId);
     if (!market) return false;
 
+    const isSimMarket = market.executionMode === 'simulated' || market.isDemoData === true;
+    if (isSimMarket) {
+      if (market.resolved) {
+        pushToast('error', 'Market already resolved');
+        return false;
+      }
+      if (!currentUser.isAdmin && market.creatorUid !== currentUser.uid) {
+        pushToast('error', 'Unauthorized', 'Only the demo market creator or admin can resolve this demo market.');
+        return false;
+      }
+      if (input.evidenceUrl.trim().length < 8) {
+        pushToast('error', 'Evidence URL required', 'Attach a verifiable evidence URL.');
+        return false;
+      }
+      const simSig = createSimulatedTxId('sim_pm_resolve');
+      const nowIso = new Date().toISOString();
+      setMarkets((prev) =>
+        prev.map((m) =>
+          m.id === market.id
+            ? {
+                ...m,
+                status: 'Resolved',
+                resolved: true,
+                winningOutcome: input.winningOutcome,
+                yesProbability: input.winningOutcome ? 1 : 0,
+                noProbability: input.winningOutcome ? 0 : 1,
+                resolvedEvidenceUrl: input.evidenceUrl.trim(),
+                resolvedNotes: input.notes?.trim() || '[SIMULATED DEMO] Resolved via demo verifier.',
+                resolvedTxSignature: simSig,
+                updatedAt: nowIso,
+              }
+            : m
+        )
+      );
+      await appendMarketAudit({
+        marketId: market.id,
+        onChainMarketId: market.onChainMarketId,
+        actorUid: currentUser.uid,
+        actorLabel: `@${currentUser.username}`,
+        actorRole: market.resolverRole,
+        action: 'MARKET_RESOLVED_ONCHAIN',
+        details: `[SIMULATED DEMO] Resolved simulated market as ${input.winningOutcome ? 'YES' : 'NO'} with evidence ${input.evidenceUrl.trim()}.`,
+        txSignature: simSig,
+      });
+      pushToast(
+        'success',
+        `DEMO market #${market.onChainMarketId} resolved (SIMULATED)`,
+        `Outcome: ${input.winningOutcome ? 'YES' : 'NO'} · Winning SIMULATED shares can now be redeemed.`
+      );
+      return true;
+    }
+
     const guard = canResolvePredictionMarket({
       resolved: market.resolved,
       resolutionTimeUnix: market.resolutionTimeUnix,
@@ -2757,6 +4035,7 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
         authorityPubkeyStr: currentUser.connectedSolanaPubkey,
         marketPdaStr: market.marketPda,
         winningOutcome: input.winningOutcome,
+        runtimeCfg: pmAmmRuntimeConfig,
       });
 
       await fetch('/api/markets/verify-tx', {
@@ -2940,7 +4219,8 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
   const addMarketComment = async (
     marketId: string,
     body: string,
-    sideStance: 'YES' | 'NO' | 'NEUTRAL' = 'NEUTRAL'
+    sideStance: 'YES' | 'NO' | 'NEUTRAL' = 'NEUTRAL',
+    parentCommentId?: string
   ): Promise<boolean> => {
     const text = body.trim();
     if (text.length < 2) {
@@ -2958,6 +4238,8 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
       authorAvatarUrl: currentUser.avatarUrl,
       sideStance,
       body: text,
+      parentCommentId: parentCommentId || undefined,
+      moderationStatus: 'visible',
       createdAt: nowIso,
     };
     setMarketComments((prev) => [comment, ...prev]);
@@ -2972,6 +4254,7 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
           authorNickname: currentUser.nickname || '',
           sideStance,
           body: text,
+          ...(parentCommentId ? { parentCommentId } : {}),
           createdAt: serverTimestamp(),
         });
       } catch (err) {
@@ -2980,6 +4263,80 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
     }
     return true;
   };
+
+  const reportMarketComment = async (
+    commentId: string,
+    marketId: string,
+    reason: string
+  ): Promise<boolean> => {
+    const cleanReason = reason.trim();
+    if (cleanReason.length < 3) {
+      pushToast('error', 'Report reason required', 'Enter at least 3 characters explaining the issue.');
+      return false;
+    }
+    try {
+      const res = await fetch(`/api/crowdcall/comments/${encodeURIComponent(commentId)}/report`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          marketId,
+          reportedByUid: currentUser.uid,
+          reason: cleanReason,
+        }),
+      });
+      const json = await res.json();
+      if (res.ok && json.report) {
+        setCommentReports((prev) => [json.report, ...prev]);
+      }
+    } catch {
+      // Proceed with local state
+    }
+
+    setMarketComments((prev) =>
+      prev.map((c) =>
+        c.id === commentId
+          ? {
+              ...c,
+              reported: true,
+              reportReason: cleanReason,
+              reportedByUid: currentUser.uid,
+            }
+          : c
+      )
+    );
+
+    if (authMode === 'firebase' && firebaseUser?.emailVerified) {
+      try {
+        await updateDoc(doc(db, 'market_comments', commentId), {
+          reported: true,
+          reportReason: cleanReason,
+          reportedByUid: currentUser.uid,
+        });
+      } catch {
+        // Non-blocking if local/seed comment
+      }
+    }
+
+    pushToast('info', 'Comment reported', 'Added to the Admin moderation queue.');
+    return true;
+  };
+
+  const userStatsByUid = useMemo(() => {
+    const result: Record<string, UserPredictionStats> = {};
+    const allUsers = new Map<string, UserProfile>();
+    allUsers.set(currentUser.uid, currentUser);
+    for (const u of users) allUsers.set(u.uid, u);
+
+    for (const uid of allUsers.keys()) {
+      result[uid] = computeUserPredictionStats({
+        uid,
+        predictions: crowdCallPredictions,
+        markets,
+        comments: marketComments,
+      });
+    }
+    return result;
+  }, [currentUser, users, crowdCallPredictions, markets, marketComments]);
 
   const value = useMemo<VeriFiContextValue>(
     () => ({
@@ -3004,6 +4361,10 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
       notifications,
       toasts,
       devnetInfo,
+      runtimeConfig,
+      simulatedWallet,
+      isSimulatedMode,
+      sportsFixturesNotice,
       appFeeBps,
       treasuryBalanceLamports,
       activeTab,
@@ -3019,6 +4380,9 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
       dismissToast,
       enterDemoSandbox,
       signInWithGoogle,
+      gmailAccessToken,
+      connectGmailAccount,
+      disconnectGmailSession,
       loginAdminPortal,
       registerWithEmail,
       loginWithEmail,
@@ -3029,6 +4393,7 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
       logout,
       createChallenge,
       acceptChallenge,
+      rejectChallenge,
       cancelChallenge,
       submitEvidence,
       resolveChallenge,
@@ -3040,6 +4405,7 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
       sendInternalTransfer,
       startConversationWith,
       sendChatMessage,
+      shareToUserChat,
       markConversationRead,
       reportMessage,
       toggleBlockUser,
@@ -3052,6 +4418,11 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
       marketComments,
       marketDisputes,
       marketAuditLogs,
+      crowdCallPredictions,
+      predictionGroups,
+      approvedSources,
+      commentReports,
+      userStatsByUid,
       walletTokenBalances,
       userPositions,
       pmAmmMarketCount,
@@ -3059,6 +4430,11 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
       pmAmmRpcError,
       refreshOnChainMarkets,
       refreshWalletBalances,
+      refreshCrowdCallState,
+      submitCrowdCallPrediction,
+      updateCrowdCallStance,
+      createPredictionGroup,
+      joinPredictionGroup,
       createPredictionMarket,
       tradePredictionMarket,
       redeemPredictionMarket,
@@ -3066,6 +4442,7 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
       submitMarketDispute,
       reviewMarketDispute,
       addMarketComment,
+      reportMarketComment,
       updateUserProfile,
       requestAccountDeletion,
       redeemReward,
@@ -3074,11 +4451,16 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
       adminAddSportsFixture,
       adminAddMoviePrediction,
       adminSettleMoviePrediction,
+      adminModerateComment,
+      adminUpdateMarketSchedule,
+      adminToggleApprovedSource,
+      adminAddApprovedSource,
     }),
     [
       authMode,
       authReady,
       firebaseUser,
+      gmailAccessToken,
       currentUser,
       wallet,
       ledger,
@@ -3097,6 +4479,10 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
       notifications,
       toasts,
       devnetInfo,
+      runtimeConfig,
+      simulatedWallet,
+      isSimulatedMode,
+      sportsFixturesNotice,
       appFeeBps,
       treasuryBalanceLamports,
       activeTab,
@@ -3109,6 +4495,11 @@ export function VeriFiProvider({ children }: { children: React.ReactNode }) {
       marketComments,
       marketDisputes,
       marketAuditLogs,
+      crowdCallPredictions,
+      predictionGroups,
+      approvedSources,
+      commentReports,
+      userStatsByUid,
       walletTokenBalances,
       userPositions,
       pmAmmMarketCount,

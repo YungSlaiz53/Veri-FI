@@ -3,6 +3,11 @@ export type CategoryId =
   | 'location'
   | 'truth_or_dare'
   | 'movie_predictions'
+  | 'chess_games'
+  | 'coding'
+  | 'skill'
+  | 'fitness'
+  | 'general_knowledge'
   | 'other'
   | 'casino'
   | 'poker';
@@ -12,6 +17,11 @@ export type ActiveCategoryId =
   | 'location'
   | 'truth_or_dare'
   | 'movie_predictions'
+  | 'chess_games'
+  | 'coding'
+  | 'skill'
+  | 'fitness'
+  | 'general_knowledge'
   | 'other';
 
 export type ChallengeStatus =
@@ -44,14 +54,16 @@ export type LedgerEntryType =
   | 'escrow_payout'
   | 'escrow_refund';
 
-export type LedgerStatus = 'pending' | 'confirmed' | 'failed' | 'expired';
+export type LedgerStatus = 'pending' | 'confirmed' | 'simulated' | 'failed' | 'expired';
 
 export type NavTab =
   | 'home'
   | 'explore'
+  | 'crowdcall'
   | 'create_market'
   | 'market_detail'
   | 'portfolio'
+  | 'my_activity'
   | 'community'
   | 'leaderboard'
   | 'verification'
@@ -125,12 +137,20 @@ export interface PredictionMarket {
   creationTimeUnix: number;
   yesProbability: number; // 0..1 computed from pm-AMM Gaussian invariant
   noProbability: number; // 1 - yesProbability
+  imageUrl?: string;
+  openingTime?: string;
+  resolutionDeadline?: string;
+  approvedSourceId?: string;
+  approvedSourceLabel?: string;
+  featured?: boolean;
   resolvedEvidenceUrl?: string;
   resolvedNotes?: string;
   resolvedTxSignature?: string;
   createdAt: string;
   updatedAt: string;
   onChainSynced: boolean;
+  isDemoData?: boolean;
+  executionMode?: 'solana_devnet' | 'simulated';
 }
 
 export interface MarketPosition {
@@ -162,8 +182,9 @@ export interface MarketTradeRecord {
   feeAmountRaw: number;
   impliedProbabilityAfter: number;
   txSignature: string;
-  explorerUrl: string;
-  status: 'confirmed';
+  explorerUrl?: string;
+  status: 'confirmed' | 'simulated';
+  isSimulated?: boolean;
   createdAt: string;
 }
 
@@ -176,6 +197,11 @@ export interface MarketComment {
   authorAvatarUrl: string;
   sideStance?: 'YES' | 'NO' | 'NEUTRAL';
   body: string;
+  parentCommentId?: string;
+  reported?: boolean;
+  reportReason?: string;
+  reportedByUid?: string;
+  moderationStatus?: 'visible' | 'flagged' | 'hidden';
   createdAt: string;
 }
 
@@ -270,6 +296,7 @@ export interface WalletLedgerEntry {
   counterparty?: string;
   challengeId?: string;
   note?: string;
+  isSimulated?: boolean;
   createdAt: string;
 }
 
@@ -293,6 +320,9 @@ export interface Challenge {
   creatorUsername: string;
   opponentId?: string;
   opponentUsername?: string;
+  invitedUid?: string;
+  invitedUsername?: string;
+  hasDeadline?: boolean;
   category: ActiveCategoryId;
   title: string;
   description: string;
@@ -341,12 +371,25 @@ export interface ChatMessage {
   conversationId: string;
   senderId: string;
   recipientId: string;
-  kind: 'text' | 'image' | 'voice' | 'challenge_invite' | 'challenge_status' | 'evidence';
+  kind:
+    | 'text'
+    | 'image'
+    | 'voice'
+    | 'challenge_invite'
+    | 'challenge_status'
+    | 'evidence'
+    | 'prediction_card'
+    | 'market_share';
   body: string;
   mediaUrl?: string;
   challengeId?: string;
   challengeTitle?: string;
   challengeStakeSol?: number;
+  marketId?: string;
+  marketTitle?: string;
+  predictionId?: string;
+  predictionSide?: 'YES' | 'NO';
+  predictionConfidence?: number;
   readBy: string[];
   reported: boolean;
   createdAt: string;
@@ -390,6 +433,7 @@ export interface SportsFixture {
   markets: string[];
   status: 'scheduled' | 'in_play' | 'final';
   officialOutcome?: string;
+  isDemoData?: boolean;
 }
 
 export interface MoviePredictionItem {
@@ -440,3 +484,116 @@ export interface AppNotification {
   linkTab?: NavTab;
   createdAt: string;
 }
+
+export type CrowdCallSide = 'YES' | 'NO';
+
+export interface CrowdCallVersion {
+  version: number;
+  side: CrowdCallSide;
+  confidence: number;
+  note?: string;
+  updatedAt: string;
+}
+
+export interface CrowdCallPrediction {
+  id: string;
+  marketId: string;
+  marketTitle: string;
+  marketCategory: PredictionCategoryId;
+  userId: string;
+  username: string;
+  nickname?: string;
+  userAvatarUrl: string;
+  originalSide: CrowdCallSide;
+  originalConfidence: number;
+  currentSide: CrowdCallSide;
+  currentConfidence: number;
+  rationale?: string;
+  visibility: 'public' | 'group';
+  groupId?: string;
+  groupName?: string;
+  versions: CrowdCallVersion[];
+  createdAt: string;
+  updatedAt: string;
+  isDemoData?: boolean;
+}
+
+export interface PredictionGroup {
+  id: string;
+  name: string;
+  description: string;
+  category: PredictionCategoryId | 'all';
+  privacy: 'public' | 'private';
+  inviteCode?: string;
+  ownerUid: string;
+  ownerUsername: string;
+  memberUids: string[];
+  memberCount: number;
+  createdAt: string;
+  updatedAt: string;
+  isDemoData?: boolean;
+}
+
+export interface CrowdCallConsensus {
+  marketId: string;
+  revealed: boolean;
+  totalCalls: number;
+  yesCount: number;
+  noCount: number;
+  yesPct: number | null;
+  noPct: number | null;
+  avgConfidencePct: number | null;
+  pmAmmYesPct: number;
+  viewerCall: CrowdCallPrediction | null;
+}
+
+export interface ApprovedResolutionSource {
+  id: string;
+  name: string;
+  domain: string;
+  categories: PredictionCategoryId[];
+  active: boolean;
+}
+
+export interface UserPredictionCategoryStat {
+  category: PredictionCategoryId;
+  total: number;
+  resolved: number;
+  correct: number;
+  incorrect: number;
+  accuracyPct: number | null;
+}
+
+export interface UserPredictionTimelinePoint {
+  marketId: string;
+  marketTitle: string;
+  category: PredictionCategoryId;
+  side: CrowdCallSide;
+  confidence: number;
+  outcome: CrowdCallSide;
+  isCorrect: boolean;
+  resolvedAt: string;
+  cumulativeAccuracyPct: number;
+}
+
+export interface UserPredictionStats {
+  uid: string;
+  totalPredictions: number;
+  resolvedPredictions: number;
+  pendingPredictions: number;
+  correctPredictions: number;
+  incorrectPredictions: number;
+  accuracyPct: number | null;
+  avgConfidencePct: number;
+  meetsMinSample: boolean;
+  categoryBreakdown: UserPredictionCategoryStat[];
+  timeline: UserPredictionTimelinePoint[];
+  contributorScore: number;
+}
+
+export type LeaderboardTabId =
+  | 'accuracy'
+  | 'sports'
+  | 'analysts'
+  | 'challenges'
+  | 'contributors';

@@ -18,14 +18,49 @@ import {
   computeImpliedYesProbability,
   TOKEN_DECIMALS_FACTOR,
 } from '../utils/pmAmmMath';
-import { DEVNET_RPC_URL, getWalletProvider, type WalletProviderName } from './solana';
+import {
+  getWalletProvider,
+  resolveSafeDevnetRpcUrl,
+  type WalletProviderName,
+} from './solana';
 
-export const PM_AMM_PROGRAM_ID = 'EvWE8LGzzyZRDASKLnLBy9qZRuL8iaJYiPf2mRZh75yV';
-export const DEVNET_USDC_MINT = '4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU';
-export const DEVNET_USDG_MINT = '4F6PM96JJxngmHnZLBh9n58RH4aTVNWvDs2nuwrT5BP7';
+function readPmAmmEnv(viteKey: string, serverKey: string): string {
+  try {
+    const metaEnv = (import.meta as unknown as { env?: Record<string, string | undefined> }).env;
+    if (metaEnv?.[viteKey]) return metaEnv[viteKey]!.trim();
+  } catch {
+    // Ignore in Node SSR/server context
+  }
+  if (typeof process !== 'undefined' && process.env?.[serverKey]) {
+    return (process.env[serverKey] || '').trim();
+  }
+  return '';
+}
+
+// Empty string when unconfigured; never invent deployed program IDs or token mints.
+export const PM_AMM_PROGRAM_ID = readPmAmmEnv('VITE_SOLANA_PM_AMM_PROGRAM_ID', 'SOLANA_PM_AMM_PROGRAM_ID');
+export const DEVNET_USDC_MINT = readPmAmmEnv('VITE_SOLANA_DEVNET_USDC_MINT', 'SOLANA_DEVNET_USDC_MINT');
+export const DEVNET_USDG_MINT = readPmAmmEnv('VITE_SOLANA_DEVNET_USDG_MINT', 'SOLANA_DEVNET_USDG_MINT');
 export const SPL_TOKEN_PROGRAM_ID = 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA';
 export const TOKEN_2022_PROGRAM_ID = 'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb';
 export const ASSOCIATED_TOKEN_PROGRAM_ID = 'ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL';
+
+export interface PmAmmRuntimeConfig {
+  programId?: string | null;
+  rpcUrl?: string | null;
+  usdcMint?: string | null;
+  usdgMint?: string | null;
+}
+
+function requirePmAmmProgramId(programId?: string | null): PublicKey {
+  const resolved = (programId || PM_AMM_PROGRAM_ID || '').trim();
+  if (!resolved) {
+    throw new Error(
+      'SOLANA_PM_AMM_PROGRAM_ID is not configured. Enable it for live Solana Devnet pm-AMM transactions, or use DEMO MODE.'
+    );
+  }
+  return new PublicKey(resolved);
+}
 
 const DISC = {
   create_market: [103, 226, 97, 235, 200, 188, 251, 254],
@@ -121,14 +156,17 @@ function readU16LE(bytes: Uint8Array, offset: number): number {
   return new DataView(bytes.buffer, bytes.byteOffset + offset, 2).getUint16(0, true);
 }
 
-export async function deriveRegistryPda(): Promise<PublicKey> {
-  const programId = new PublicKey(PM_AMM_PROGRAM_ID);
+export async function deriveRegistryPda(programIdOverride?: string | null): Promise<PublicKey> {
+  const programId = requirePmAmmProgramId(programIdOverride);
   const [pda] = await PublicKey.findProgramAddress([textEncoder.encode('registry')], programId);
   return pda;
 }
 
-export async function deriveMarketPda(marketId: number | bigint): Promise<PublicKey> {
-  const programId = new PublicKey(PM_AMM_PROGRAM_ID);
+export async function deriveMarketPda(
+  marketId: number | bigint,
+  programIdOverride?: string | null
+): Promise<PublicKey> {
+  const programId = requirePmAmmProgramId(programIdOverride);
   const [pda] = await PublicKey.findProgramAddress(
     [textEncoder.encode('market'), encodeU64LE(BigInt(marketId))],
     programId
@@ -136,8 +174,11 @@ export async function deriveMarketPda(marketId: number | bigint): Promise<Public
   return pda;
 }
 
-export async function deriveYesMintPda(marketPda: PublicKey): Promise<PublicKey> {
-  const programId = new PublicKey(PM_AMM_PROGRAM_ID);
+export async function deriveYesMintPda(
+  marketPda: PublicKey,
+  programIdOverride?: string | null
+): Promise<PublicKey> {
+  const programId = requirePmAmmProgramId(programIdOverride);
   const [pda] = await PublicKey.findProgramAddress(
     [textEncoder.encode('yes_mint'), marketPda.toBytes()],
     programId
@@ -145,8 +186,11 @@ export async function deriveYesMintPda(marketPda: PublicKey): Promise<PublicKey>
   return pda;
 }
 
-export async function deriveNoMintPda(marketPda: PublicKey): Promise<PublicKey> {
-  const programId = new PublicKey(PM_AMM_PROGRAM_ID);
+export async function deriveNoMintPda(
+  marketPda: PublicKey,
+  programIdOverride?: string | null
+): Promise<PublicKey> {
+  const programId = requirePmAmmProgramId(programIdOverride);
   const [pda] = await PublicKey.findProgramAddress(
     [textEncoder.encode('no_mint'), marketPda.toBytes()],
     programId
@@ -154,8 +198,11 @@ export async function deriveNoMintPda(marketPda: PublicKey): Promise<PublicKey> 
   return pda;
 }
 
-export async function derivePoolPda(marketPda: PublicKey): Promise<PublicKey> {
-  const programId = new PublicKey(PM_AMM_PROGRAM_ID);
+export async function derivePoolPda(
+  marketPda: PublicKey,
+  programIdOverride?: string | null
+): Promise<PublicKey> {
+  const programId = requirePmAmmProgramId(programIdOverride);
   const [pda] = await PublicKey.findProgramAddress(
     [textEncoder.encode('pool'), marketPda.toBytes()],
     programId
@@ -163,8 +210,11 @@ export async function derivePoolPda(marketPda: PublicKey): Promise<PublicKey> {
   return pda;
 }
 
-export async function deriveLpMintPda(poolPda: PublicKey): Promise<PublicKey> {
-  const programId = new PublicKey(PM_AMM_PROGRAM_ID);
+export async function deriveLpMintPda(
+  poolPda: PublicKey,
+  programIdOverride?: string | null
+): Promise<PublicKey> {
+  const programId = requirePmAmmProgramId(programIdOverride);
   const [pda] = await PublicKey.findProgramAddress(
     [textEncoder.encode('lp_mint'), poolPda.toBytes()],
     programId
@@ -333,14 +383,20 @@ export function inferCategoryFromTitle(title: string): PredictionCategoryId {
   return 'community';
 }
 
-export function resolveCollateralMeta(collateralMint: string): {
+export function resolveCollateralMeta(
+  collateralMint: string,
+  usdcMintOverride?: string | null,
+  usdgMintOverride?: string | null
+): {
   symbol: 'USDC' | 'USDG' | 'SPL';
   tokenProgramId: string;
 } {
-  if (collateralMint === DEVNET_USDC_MINT) {
+  const usdc = usdcMintOverride || DEVNET_USDC_MINT;
+  const usdg = usdgMintOverride || DEVNET_USDG_MINT;
+  if (collateralMint === 'SIM_DEMO_USDC' || (usdc && collateralMint === usdc)) {
     return { symbol: 'USDC', tokenProgramId: SPL_TOKEN_PROGRAM_ID };
   }
-  if (collateralMint === DEVNET_USDG_MINT) {
+  if (usdg && collateralMint === usdg) {
     return { symbol: 'USDG', tokenProgramId: TOKEN_2022_PROGRAM_ID };
   }
   return { symbol: 'SPL', tokenProgramId: TOKEN_2022_PROGRAM_ID };
@@ -348,11 +404,14 @@ export function resolveCollateralMeta(collateralMint: string): {
 
 export async function getCollateralTokenProgramId(
   connection: Connection,
-  collateralMint: PublicKey
+  collateralMint: PublicKey,
+  runtimeCfg?: PmAmmRuntimeConfig
 ): Promise<PublicKey> {
   const mintStr = collateralMint.toBase58();
-  if (mintStr === DEVNET_USDC_MINT) return new PublicKey(SPL_TOKEN_PROGRAM_ID);
-  if (mintStr === DEVNET_USDG_MINT) return new PublicKey(TOKEN_2022_PROGRAM_ID);
+  const usdc = runtimeCfg?.usdcMint || DEVNET_USDC_MINT;
+  const usdg = runtimeCfg?.usdgMint || DEVNET_USDG_MINT;
+  if (usdc && mintStr === usdc) return new PublicKey(SPL_TOKEN_PROGRAM_ID);
+  if (usdg && mintStr === usdg) return new PublicKey(TOKEN_2022_PROGRAM_ID);
   const info = await connection.getAccountInfo(collateralMint, 'confirmed');
   if (info?.owner) return info.owner;
   return new PublicKey(SPL_TOKEN_PROGRAM_ID);
@@ -360,28 +419,33 @@ export async function getCollateralTokenProgramId(
 
 export async function fetchWalletTokenBalances(
   pubkeyStr: string,
-  rpcUrl = DEVNET_RPC_URL
+  rpcUrl?: string | null,
+  runtimeCfg?: PmAmmRuntimeConfig
 ): Promise<WalletTokenBalances> {
-  const connection = new Connection(rpcUrl, 'confirmed');
+  const safeRpcUrl = resolveSafeDevnetRpcUrl(rpcUrl || runtimeCfg?.rpcUrl);
+  const connection = new Connection(safeRpcUrl, 'confirmed');
   const owner = new PublicKey(pubkeyStr);
-  const usdcMint = new PublicKey(DEVNET_USDC_MINT);
-  const usdgMint = new PublicKey(DEVNET_USDG_MINT);
+  const usdcMintStr = (runtimeCfg?.usdcMint || DEVNET_USDC_MINT || '').trim();
+  const usdgMintStr = (runtimeCfg?.usdgMint || DEVNET_USDG_MINT || '').trim();
   const splProgram = new PublicKey(SPL_TOKEN_PROGRAM_ID);
   const t22Program = new PublicKey(TOKEN_2022_PROGRAM_ID);
 
-  const [usdcAta, usdgAta] = await Promise.all([
-    deriveAta(owner, splProgram, usdcMint),
-    deriveAta(owner, t22Program, usdgMint),
-  ]);
+  const solLamports = Number(await connection.getBalance(owner, 'confirmed'));
 
-  const [solLamports, usdcInfo, usdgInfo] = await Promise.all([
-    connection.getBalance(owner, 'confirmed'),
-    connection.getAccountInfo(usdcAta, 'confirmed'),
-    connection.getAccountInfo(usdgAta, 'confirmed'),
-  ]);
+  let usdcInfo: Awaited<ReturnType<Connection['getAccountInfo']>> = null;
+  let usdgInfo: Awaited<ReturnType<Connection['getAccountInfo']>> = null;
+
+  if (usdcMintStr) {
+    const usdcAta = await deriveAta(owner, splProgram, new PublicKey(usdcMintStr));
+    usdcInfo = await connection.getAccountInfo(usdcAta, 'confirmed');
+  }
+  if (usdgMintStr) {
+    const usdgAta = await deriveAta(owner, t22Program, new PublicKey(usdgMintStr));
+    usdgInfo = await connection.getAccountInfo(usdgAta, 'confirmed');
+  }
 
   return {
-    solLamports: Number(solLamports),
+    solLamports,
     usdcRaw: decodeTokenAccountAmountRaw(usdcInfo?.data),
     usdgRaw: decodeTokenAccountAmountRaw(usdgInfo?.data),
     usdcAtaExists: Boolean(usdcInfo),
@@ -392,13 +456,16 @@ export async function fetchWalletTokenBalances(
 
 export async function fetchLivePmAmmMarkets(
   limit = 12,
-  rpcUrl = DEVNET_RPC_URL
+  rpcUrl?: string | null,
+  runtimeCfg?: PmAmmRuntimeConfig
 ): Promise<{
   marketCount: number;
   markets: PredictionMarket[];
 }> {
-  const connection = new Connection(rpcUrl, 'confirmed');
-  const registryPda = await deriveRegistryPda();
+  const safeRpcUrl = resolveSafeDevnetRpcUrl(rpcUrl || runtimeCfg?.rpcUrl);
+  const programIdStr = requirePmAmmProgramId(runtimeCfg?.programId).toBase58();
+  const connection = new Connection(safeRpcUrl, 'confirmed');
+  const registryPda = await deriveRegistryPda(programIdStr);
   const regInfo = await connection.getAccountInfo(registryPda, 'confirmed');
   if (!regInfo) {
     return { marketCount: 0, markets: [] };
@@ -415,8 +482,8 @@ export async function fetchLivePmAmmMarkets(
     ids.push(id);
   }
 
-  const marketPdas = await Promise.all(ids.map((id) => deriveMarketPda(id)));
-  const poolPdas = await Promise.all(marketPdas.map((m) => derivePoolPda(m)));
+  const marketPdas = await Promise.all(ids.map((id) => deriveMarketPda(id, programIdStr)));
+  const poolPdas = await Promise.all(marketPdas.map((m) => derivePoolPda(m, programIdStr)));
 
   const [marketInfos, poolInfos] = await Promise.all([
     connection.getMultipleAccountsInfo(marketPdas, 'confirmed'),
@@ -445,7 +512,6 @@ export async function fetchLivePmAmmMarkets(
     });
   }
 
-  // Batch fetch yesReserve & noReserve balances
   const reserveKeys: PublicKey[] = [];
   const reserveIndexByMarket = new Map<number, { yesIdx: number; noIdx: number }>();
 
@@ -489,7 +555,11 @@ export async function fetchLivePmAmmMarkets(
       ? computeImpliedYesProbability(yesReserveRaw, noReserveRaw, effL)
       : 0.5;
 
-    const colMeta = resolveCollateralMeta(market.collateralMint);
+    const colMeta = resolveCollateralMeta(
+      market.collateralMint,
+      runtimeCfg?.usdcMint,
+      runtimeCfg?.usdgMint
+    );
     const status = market.resolved
       ? 'Resolved'
       : nowUnix >= market.resolutionTimeUnix
@@ -541,6 +611,8 @@ export async function fetchLivePmAmmMarkets(
       createdAt: createdIso,
       updatedAt: new Date().toISOString(),
       onChainSynced: true,
+      isDemoData: false,
+      executionMode: 'solana_devnet',
     });
   }
 
@@ -550,15 +622,17 @@ export async function fetchLivePmAmmMarkets(
 export async function fetchUserPositionsForMarkets(
   walletPubkeyStr: string,
   markets: PredictionMarket[],
-  rpcUrl = DEVNET_RPC_URL
+  rpcUrl?: string | null
 ): Promise<Record<string, { yesRaw: number; noRaw: number; lpRaw: number }>> {
-  if (!walletPubkeyStr || markets.length === 0) return {};
-  const connection = new Connection(rpcUrl, 'confirmed');
+  const liveMarkets = markets.filter((m) => m.onChainSynced && m.executionMode !== 'simulated');
+  if (!walletPubkeyStr || liveMarkets.length === 0) return {};
+  const safeRpcUrl = resolveSafeDevnetRpcUrl(rpcUrl);
+  const connection = new Connection(safeRpcUrl, 'confirmed');
   const owner = new PublicKey(walletPubkeyStr);
   const splProgram = new PublicKey(SPL_TOKEN_PROGRAM_ID);
 
   const lookups: Array<{ marketId: string; type: 'yes' | 'no' | 'lp'; ata: PublicKey }> = [];
-  for (const m of markets) {
+  for (const m of liveMarkets) {
     const yesAta = await deriveAta(owner, splProgram, new PublicKey(m.yesMint));
     const noAta = await deriveAta(owner, splProgram, new PublicKey(m.noMint));
     lookups.push({ marketId: m.id, type: 'yes', ata: yesAta });
@@ -569,9 +643,8 @@ export async function fetchUserPositionsForMarkets(
     }
   }
 
-  // Batch into chunks of 90 keys max per RPC call
   const result: Record<string, { yesRaw: number; noRaw: number; lpRaw: number }> = {};
-  for (const m of markets) {
+  for (const m of liveMarkets) {
     result[m.id] = { yesRaw: 0, noRaw: 0, lpRaw: 0 };
   }
 
@@ -631,6 +704,7 @@ export async function createPmAmmMarketAndPoolTx(params: {
   feeBps: number;
   initialProbPct: number;
   isDynamic: boolean;
+  runtimeCfg?: PmAmmRuntimeConfig;
 }): Promise<{
   signature: string;
   onChainMarketId: number;
@@ -640,15 +714,21 @@ export async function createPmAmmMarketAndPoolTx(params: {
   noMint: string;
   lpMint: string;
 }> {
-  const connection = new Connection(DEVNET_RPC_URL, 'confirmed');
-  const programId = new PublicKey(PM_AMM_PROGRAM_ID);
+  const safeRpcUrl = resolveSafeDevnetRpcUrl(params.runtimeCfg?.rpcUrl);
+  const programId = requirePmAmmProgramId(params.runtimeCfg?.programId);
+  const programIdStr = programId.toBase58();
+  const connection = new Connection(safeRpcUrl, 'confirmed');
   const splProgram = new PublicKey(SPL_TOKEN_PROGRAM_ID);
   const ataProgram = new PublicKey(ASSOCIATED_TOKEN_PROGRAM_ID);
   const payer = new PublicKey(params.authorityPubkeyStr);
   const collateralMint = new PublicKey(params.collateralMintStr);
-  const collateralTokenProgram = await getCollateralTokenProgramId(connection, collateralMint);
+  const collateralTokenProgram = await getCollateralTokenProgramId(
+    connection,
+    collateralMint,
+    params.runtimeCfg
+  );
 
-  const registryPda = await deriveRegistryPda();
+  const registryPda = await deriveRegistryPda(programIdStr);
   const regInfo = await connection.getAccountInfo(registryPda, 'confirmed');
   const registry = regInfo ? decodeRegistryAccount(regInfo.data) : null;
   if (!registry) {
@@ -656,19 +736,20 @@ export async function createPmAmmMarketAndPoolTx(params: {
   }
 
   const nextMarketId = registry.marketCount + 1;
-  const marketPda = await deriveMarketPda(nextMarketId);
-  const yesMint = await deriveYesMintPda(marketPda);
-  const noMint = await deriveNoMintPda(marketPda);
-  const poolPda = await derivePoolPda(marketPda);
-  const lpMint = await deriveLpMintPda(poolPda);
+  const marketPda = await deriveMarketPda(nextMarketId, programIdStr);
+  const yesMint = await deriveYesMintPda(marketPda, programIdStr);
+  const noMint = await deriveNoMintPda(marketPda, programIdStr);
+  const poolPda = await derivePoolPda(marketPda, programIdStr);
+  const lpMint = await deriveLpMintPda(poolPda, programIdStr);
 
   const payerCollateral = await deriveAta(payer, collateralTokenProgram, collateralMint);
   const payerColInfo = await connection.getAccountInfo(payerCollateral, 'confirmed');
   const collateralAmountRaw = BigInt(Math.floor(params.initialLiquidityUi * TOKEN_DECIMALS_FACTOR));
   const colBalRaw = BigInt(decodeTokenAccountAmountRaw(payerColInfo?.data));
+  const configuredUsdc = params.runtimeCfg?.usdcMint || DEVNET_USDC_MINT;
   if (!payerColInfo || colBalRaw < collateralAmountRaw) {
     throw new Error(
-      `Insufficient Devnet ${params.collateralMintStr === DEVNET_USDC_MINT ? 'USDC' : 'collateral'} balance in wallet (need ${params.initialLiquidityUi} USDC). Visit https://faucet.circle.com/ for Solana Devnet USDC.`
+      `Insufficient Devnet ${configuredUsdc && params.collateralMintStr === configuredUsdc ? 'USDC' : 'collateral'} balance in wallet (need ${params.initialLiquidityUi} USDC). Visit https://faucet.circle.com/ for Solana Devnet USDC.`
     );
   }
 
@@ -775,15 +856,17 @@ export async function executePmAmmBuyTx(params: {
   side: 'yes' | 'no';
   collateralAmountRaw: number;
   minSwapOutRaw?: number;
+  runtimeCfg?: PmAmmRuntimeConfig;
 }): Promise<string> {
-  const connection = new Connection(DEVNET_RPC_URL, 'confirmed');
-  const programId = new PublicKey(PM_AMM_PROGRAM_ID);
+  const safeRpcUrl = resolveSafeDevnetRpcUrl(params.runtimeCfg?.rpcUrl);
+  const programId = requirePmAmmProgramId(params.runtimeCfg?.programId);
+  const connection = new Connection(safeRpcUrl, 'confirmed');
   const splProgram = new PublicKey(SPL_TOKEN_PROGRAM_ID);
   const user = new PublicKey(params.userPubkeyStr);
   const marketPda = new PublicKey(params.market.marketPda);
   const poolPda = params.market.poolPda
     ? new PublicKey(params.market.poolPda)
-    : await derivePoolPda(marketPda);
+    : await derivePoolPda(marketPda, programId.toBase58());
 
   const poolInfo = await connection.getAccountInfo(poolPda, 'confirmed');
   const pool = poolInfo ? decodePoolAccount(poolInfo.data) : null;
@@ -792,7 +875,11 @@ export async function executePmAmmBuyTx(params: {
   const yesMint = new PublicKey(params.market.yesMint);
   const noMint = new PublicKey(params.market.noMint);
   const collateralMint = new PublicKey(params.market.collateralMint);
-  const collateralTokenProgram = await getCollateralTokenProgramId(connection, collateralMint);
+  const collateralTokenProgram = await getCollateralTokenProgramId(
+    connection,
+    collateralMint,
+    params.runtimeCfg
+  );
 
   const userCollateral = await deriveAta(user, collateralTokenProgram, collateralMint);
   const userYes = await deriveAta(user, splProgram, yesMint);
@@ -868,15 +955,17 @@ export async function executePmAmmSellTx(params: {
   side: 'yes' | 'no';
   swapKRaw: number;
   mergedPairsRaw: number;
+  runtimeCfg?: PmAmmRuntimeConfig;
 }): Promise<string> {
-  const connection = new Connection(DEVNET_RPC_URL, 'confirmed');
-  const programId = new PublicKey(PM_AMM_PROGRAM_ID);
+  const safeRpcUrl = resolveSafeDevnetRpcUrl(params.runtimeCfg?.rpcUrl);
+  const programId = requirePmAmmProgramId(params.runtimeCfg?.programId);
+  const connection = new Connection(safeRpcUrl, 'confirmed');
   const splProgram = new PublicKey(SPL_TOKEN_PROGRAM_ID);
   const user = new PublicKey(params.userPubkeyStr);
   const marketPda = new PublicKey(params.market.marketPda);
   const poolPda = params.market.poolPda
     ? new PublicKey(params.market.poolPda)
-    : await derivePoolPda(marketPda);
+    : await derivePoolPda(marketPda, programId.toBase58());
 
   const poolInfo = await connection.getAccountInfo(poolPda, 'confirmed');
   const pool = poolInfo ? decodePoolAccount(poolInfo.data) : null;
@@ -885,7 +974,11 @@ export async function executePmAmmSellTx(params: {
   const yesMint = new PublicKey(params.market.yesMint);
   const noMint = new PublicKey(params.market.noMint);
   const collateralMint = new PublicKey(params.market.collateralMint);
-  const collateralTokenProgram = await getCollateralTokenProgramId(connection, collateralMint);
+  const collateralTokenProgram = await getCollateralTokenProgramId(
+    connection,
+    collateralMint,
+    params.runtimeCfg
+  );
 
   const userCollateral = await deriveAta(user, collateralTokenProgram, collateralMint);
   const userYes = await deriveAta(user, splProgram, yesMint);
@@ -956,9 +1049,11 @@ export async function executePmAmmResolveTx(params: {
   authorityPubkeyStr: string;
   marketPdaStr: string;
   winningOutcome: boolean;
+  runtimeCfg?: PmAmmRuntimeConfig;
 }): Promise<string> {
-  const connection = new Connection(DEVNET_RPC_URL, 'confirmed');
-  const programId = new PublicKey(PM_AMM_PROGRAM_ID);
+  const safeRpcUrl = resolveSafeDevnetRpcUrl(params.runtimeCfg?.rpcUrl);
+  const programId = requirePmAmmProgramId(params.runtimeCfg?.programId);
+  const connection = new Connection(safeRpcUrl, 'confirmed');
   const authority = new PublicKey(params.authorityPubkeyStr);
   const marketPda = new PublicKey(params.marketPdaStr);
 
@@ -983,15 +1078,17 @@ export async function executePmAmmRedeemTx(params: {
   providerName: WalletProviderName;
   userPubkeyStr: string;
   market: PredictionMarket;
+  runtimeCfg?: PmAmmRuntimeConfig;
 }): Promise<string> {
-  const connection = new Connection(DEVNET_RPC_URL, 'confirmed');
-  const programId = new PublicKey(PM_AMM_PROGRAM_ID);
+  const safeRpcUrl = resolveSafeDevnetRpcUrl(params.runtimeCfg?.rpcUrl);
+  const programId = requirePmAmmProgramId(params.runtimeCfg?.programId);
+  const connection = new Connection(safeRpcUrl, 'confirmed');
   const splProgram = new PublicKey(SPL_TOKEN_PROGRAM_ID);
   const user = new PublicKey(params.userPubkeyStr);
   const marketPda = new PublicKey(params.market.marketPda);
   const poolPda = params.market.poolPda
     ? new PublicKey(params.market.poolPda)
-    : await derivePoolPda(marketPda);
+    : await derivePoolPda(marketPda, programId.toBase58());
 
   const poolInfo = await connection.getAccountInfo(poolPda, 'confirmed');
   const pool = poolInfo ? decodePoolAccount(poolInfo.data) : null;
@@ -1000,7 +1097,11 @@ export async function executePmAmmRedeemTx(params: {
   const yesMint = new PublicKey(params.market.yesMint);
   const noMint = new PublicKey(params.market.noMint);
   const collateralMint = new PublicKey(params.market.collateralMint);
-  const collateralTokenProgram = await getCollateralTokenProgramId(connection, collateralMint);
+  const collateralTokenProgram = await getCollateralTokenProgramId(
+    connection,
+    collateralMint,
+    params.runtimeCfg
+  );
 
   const userYes = await deriveAta(user, splProgram, yesMint);
   const userNo = await deriveAta(user, splProgram, noMint);

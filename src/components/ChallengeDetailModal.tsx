@@ -1,11 +1,12 @@
 import React, { useState } from 'react';
 import { Bot, Check, Copy, ExternalLink, Link2, MapPin, ShieldAlert, X } from 'lucide-react';
 import { useVeriFi } from '../lib/store';
-import { getExplorerAddressUrl, shortenAddress } from '../lib/solana';
+import { getExplorerAddressUrl, isSafeExplorerTarget, isSimulatedIdentifier, shortenAddress } from '../lib/solana';
 import type { Challenge } from '../types/verifi';
 import {
   canAcceptChallenge,
   canCancelChallenge,
+  canRejectChallenge,
   formatCategoryLabel,
   formatSol,
 } from '../utils/escrowLogic';
@@ -21,6 +22,7 @@ export function ChallengeDetailModal({
     currentUser,
     wallet,
     acceptChallenge,
+    rejectChallenge,
     cancelChallenge,
     submitEvidence,
     resolveChallenge,
@@ -40,6 +42,7 @@ export function ChallengeDetailModal({
   const isParticipant =
     challenge.creatorId === currentUser.uid || challenge.opponentId === currentUser.uid;
   const acceptCheck = canAcceptChallenge(challenge, currentUser.uid, wallet.availableLamports);
+  const rejectCheck = canRejectChallenge(challenge, currentUser.uid);
   const cancelCheck = canCancelChallenge(challenge, currentUser.uid);
   const poolSol = formatSol(
     challenge.opponentId ? challenge.stakeLamports * 2 : challenge.stakeLamports,
@@ -105,9 +108,13 @@ export function ChallengeDetailModal({
         <div className="flex items-start justify-between gap-4 px-6 py-4 border-b border-white/10">
           <div className="space-y-1">
             <p className="text-xs text-slate-400">
+              {challenge.isDemoData && (
+                <span className="inline-block mr-1.5 px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/30 text-[10px] font-semibold text-amber-300">
+                  DEMO
+                </span>
+              )}
               {formatCategoryLabel(challenge.category)} · {challenge.challengeType} ·{' '}
               <span className="text-sky-300 font-medium">{challenge.status}</span>
-              {challenge.isDemoData && ' · Demo Preview'}
             </p>
             <h2 id="challenge-detail-title" className="text-lg font-semibold text-white">
               {challenge.title}
@@ -128,13 +135,13 @@ export function ChallengeDetailModal({
             <div>
               <p className="text-xs text-slate-400">Stake per Player</p>
               <p className="text-base font-semibold text-white font-mono-tabular mt-0.5">
-                {formatSol(challenge.stakeLamports, 2)} SOL
+                {formatSol(challenge.stakeLamports, 2)} {challenge.isDemoData ? 'DEMO SOL' : 'SOL'}
               </p>
             </div>
             <div>
               <p className="text-xs text-slate-400">Locked Pool</p>
               <p className="text-base font-semibold text-violet-300 font-mono-tabular mt-0.5">
-                {poolSol} SOL
+                {poolSol} {challenge.isDemoData ? 'DEMO SOL' : 'SOL'}
               </p>
             </div>
             <div>
@@ -144,7 +151,16 @@ export function ChallengeDetailModal({
             <div>
               <p className="text-xs text-slate-400">Opponent</p>
               <p className="text-sm font-medium text-white mt-0.5">
-                {challenge.opponentUsername ? `@${challenge.opponentUsername}` : 'Awaiting match'}
+                {challenge.opponentUsername
+                  ? `@${challenge.opponentUsername}`
+                  : challenge.invitedUsername
+                  ? `Invited @${challenge.invitedUsername}`
+                  : 'Open Lobby'}
+              </p>
+              <p className="text-[11px] text-slate-400 mt-0.5">
+                {challenge.hasDeadline === false
+                  ? 'No fixed deadline'
+                  : `Due ${new Date(challenge.expiresAt).toLocaleDateString()}`}
               </p>
             </div>
           </div>
@@ -163,20 +179,32 @@ export function ChallengeDetailModal({
             {challenge.escrowPda && (
               <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs text-slate-400">
                 <span>
-                  Solana Escrow PDA:{' '}
+                  {isSimulatedIdentifier(challenge.vaultPda || challenge.escrowPda)
+                    ? 'Simulated Escrow PDA:'
+                    : 'Solana Escrow PDA:'}{' '}
                   <span className="font-mono-tabular text-slate-200">
-                    {shortenAddress(challenge.vaultPda || challenge.escrowPda, 6)}
+                    {isSimulatedIdentifier(challenge.vaultPda || challenge.escrowPda)
+                      ? challenge.vaultPda || challenge.escrowPda
+                      : shortenAddress(challenge.vaultPda || challenge.escrowPda, 6)}
                   </span>
                 </span>
-                <a
-                  href={getExplorerAddressUrl(challenge.vaultPda || challenge.escrowPda)}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="inline-flex items-center gap-1 text-sky-400 hover:text-sky-300"
-                >
-                  Inspect on Solana Explorer
-                  <ExternalLink className="w-3.5 h-3.5" />
-                </a>
+                {!challenge.isDemoData &&
+                !isSimulatedIdentifier(challenge.vaultPda || challenge.escrowPda) &&
+                isSafeExplorerTarget(challenge.vaultPda || challenge.escrowPda) ? (
+                  <a
+                    href={getExplorerAddressUrl(challenge.vaultPda || challenge.escrowPda)}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 text-sky-400 hover:text-sky-300"
+                  >
+                    Inspect on Solana Explorer
+                    <ExternalLink className="w-3.5 h-3.5" />
+                  </a>
+                ) : (
+                  <span className="px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/30 text-[10px] font-semibold text-amber-300">
+                    SIMULATED ESCROW (DEMO)
+                  </span>
+                )}
               </div>
             )}
           </div>
@@ -208,7 +236,19 @@ export function ChallengeDetailModal({
                 }}
                 className="px-4 py-2.5 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-sm font-semibold transition-colors"
               >
-                Accept & Match {formatSol(challenge.stakeLamports, 2)} SOL
+                Accept &amp; Match {formatSol(challenge.stakeLamports, 2)} SOL
+              </button>
+            )}
+            {rejectCheck.ok && (
+              <button
+                type="button"
+                onClick={async () => {
+                  const ok = await rejectChallenge(challenge.id);
+                  if (ok) onClose();
+                }}
+                className="px-4 py-2.5 rounded-xl bg-amber-600/20 hover:bg-amber-600/30 border border-amber-500/40 text-amber-200 text-sm font-semibold transition-colors"
+              >
+                Decline Challenge
               </button>
             )}
             {cancelCheck.ok && (
@@ -220,7 +260,7 @@ export function ChallengeDetailModal({
                 }}
                 className="px-4 py-2.5 rounded-xl bg-rose-600/20 hover:bg-rose-600/30 border border-rose-500/40 text-rose-200 text-sm font-semibold transition-colors"
               >
-                Cancel Open Challenge & Refund
+                Cancel Open Challenge &amp; Refund
               </button>
             )}
             <button

@@ -1,13 +1,40 @@
 import { getApp, getApps, initializeApp } from 'firebase/app';
-import { getAuth } from 'firebase/auth';
+import {
+  browserLocalPersistence,
+  EmailAuthProvider,
+  getAuth,
+  GoogleAuthProvider,
+  setPersistence,
+} from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
 import { getStorage } from 'firebase/storage';
 import firebaseConfig from '../../firebase-applet-config.json';
 
 const app = getApps().length ? getApp() : initializeApp(firebaseConfig);
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+const firestoreDatabaseId =
+  (firebaseConfig as { firestoreDatabaseId?: string }).firestoreDatabaseId ||
+  'ai-studio-4579f039-c22a-4c81-91a1-4a330bb63431';
+export const db = getFirestore(app, firestoreDatabaseId);
 export const auth = getAuth(app);
 export const storage = getStorage(app);
+
+export const emailAuthProvider = new EmailAuthProvider();
+export const EMAIL_PASSWORD_SIGN_IN_METHOD = EmailAuthProvider.EMAIL_PASSWORD_SIGN_IN_METHOD;
+export const googleAuthProvider = new GoogleAuthProvider();
+
+let authPersistenceInitialized = false;
+
+export function configureFirebaseAuthProviders(): Promise<void> {
+  if (typeof window === 'undefined' || authPersistenceInitialized) {
+    return Promise.resolve();
+  }
+  authPersistenceInitialized = true;
+  return setPersistence(auth, browserLocalPersistence).catch(() => {
+    authPersistenceInitialized = false;
+  });
+}
+
+void configureFirebaseAuthProviders();
 
 export enum OperationType {
   CREATE = 'create',

@@ -46,9 +46,14 @@ export function AboutView() {
 
       <section className="rounded-2xl bg-[#0D101B] border border-white/10 p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div className="space-y-1">
-          <h2 className="text-base font-semibold text-white">On-Chain Verification (Solana Devnet)</h2>
+          <h2 className="text-base font-semibold text-white">
+            {devnetInfo.adapterMode === 'simulated'
+              ? 'Simulated Demo Adapter (Solana Devnet Standby)'
+              : 'On-Chain Verification (Solana Devnet)'}
+          </h2>
           <p className="text-xs text-slate-400 font-mono-tabular">
-            Escrow Program: {devnetInfo.programId}
+            Escrow Program:{' '}
+            {devnetInfo.programId || 'Unconfigured (Simulated Solana Adapter Active)'}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-4 text-sm">

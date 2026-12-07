@@ -41,11 +41,16 @@ export function formatSol(lamports: number, decimals = 4): string {
 }
 
 const CATEGORY_LABELS: Record<CategoryId, string> = {
-  sports: 'Sports',
+  sports: 'Sports Predictions',
   location: 'Location Challenges',
   truth_or_dare: 'Truth or Dare',
   movie_predictions: 'Movie Predictions',
-  other: 'Other (Custom)',
+  chess_games: 'Chess & Games',
+  coding: 'Coding Competitions',
+  skill: 'Skill Competitions',
+  fitness: 'Fitness Goals',
+  general_knowledge: 'General Knowledge',
+  other: 'Custom Challenges',
   casino: 'Casino',
   poker: 'Poker',
 };
@@ -110,6 +115,8 @@ export function isCategoryPlayable(
   return true;
 }
 
+export const NO_DEADLINE_SENTINEL_ISO = '2099-01-01T00:00:00.000Z';
+
 export interface ChallengeValidationInput {
   category: CategoryId;
   title: string;
@@ -117,13 +124,16 @@ export interface ChallengeValidationInput {
   rules: string;
   stakeSol: number;
   availableLamports: number;
-  expiresAtIso: string;
+  expiresAtIso?: string;
+  hasDeadline?: boolean;
+  invitedUid?: string;
+  creatorUid?: string;
   nowMs?: number;
 }
 
 export function validateChallengeCreation(
   input: ChallengeValidationInput
-): { ok: true; stakeLamports: number; category: ActiveCategoryId } | { ok: false; error: string } {
+): { ok: true; stakeLamports: number; category: ActiveCategoryId; expiresAtIso: string; hasDeadline: boolean } | { ok: false; error: string } {
   if (!isCategoryPlayable(input.category)) {
     return {
       ok: false,
@@ -142,6 +152,9 @@ export function validateChallengeCreation(
   if (rules.length < 3 || rules.length > 1200) {
     return { ok: false, error: 'Rules must be between 3 and 1200 characters.' };
   }
+  if (input.invitedUid && input.creatorUid && input.invitedUid === input.creatorUid) {
+    return { ok: false, error: 'You cannot invite yourself to a head-to-head challenge.' };
+  }
   if (!Number.isFinite(input.stakeSol) || input.stakeSol <= 0 || input.stakeSol > 100) {
     return { ok: false, error: 'Stake must be greater than 0 and at most 100 SOL.' };
   }
@@ -149,21 +162,35 @@ export function validateChallengeCreation(
   if (stakeLamports > input.availableLamports) {
     return { ok: false, error: 'Insufficient Available App Wallet balance for this stake.' };
   }
-  const expiresMs = Date.parse(input.expiresAtIso);
+
+  const hasDeadline = input.hasDeadline !== false;
+  if (!hasDeadline) {
+    return {
+      ok: true,
+      stakeLamports,
+      category: input.category as ActiveCategoryId,
+      expiresAtIso: NO_DEADLINE_SENTINEL_ISO,
+      hasDeadline: false,
+    };
+  }
+
+  const expiresMs = Date.parse(input.expiresAtIso || '');
   const nowMs = input.nowMs ?? Date.now();
   if (!Number.isFinite(expiresMs) || expiresMs <= nowMs + 60_000) {
-    return { ok: false, error: 'Expiration must be at least 1 minute in the future.' };
+    return { ok: false, error: 'Deadline must be at least 1 minute in the future (or toggle No fixed deadline).' };
   }
 
   return {
     ok: true,
     stakeLamports,
     category: input.category as ActiveCategoryId,
+    expiresAtIso: new Date(expiresMs).toISOString(),
+    hasDeadline: true,
   };
 }
 
 export function canAcceptChallenge(
-  challenge: Pick<Challenge, 'status' | 'creatorId' | 'opponentId' | 'stakeLamports' | 'expiresAt'>,
+  challenge: Pick<Challenge, 'status' | 'creatorId' | 'opponentId' | 'invitedUid' | 'stakeLamports' | 'expiresAt' | 'hasDeadline'>,
   acceptorUid: string,
   availableLamports: number,
   nowMs = Date.now()
@@ -177,11 +204,33 @@ export function canAcceptChallenge(
   if (challenge.creatorId === acceptorUid) {
     return { ok: false, error: 'You cannot accept your own challenge.' };
   }
-  if (Date.parse(challenge.expiresAt) <= nowMs) {
+  if (challenge.invitedUid && challenge.invitedUid !== acceptorUid) {
+    return { ok: false, error: 'This direct challenge invite is reserved for the invited participant.' };
+  }
+  if (challenge.hasDeadline !== false && Date.parse(challenge.expiresAt) <= nowMs) {
     return { ok: false, error: 'This challenge has expired.' };
   }
   if (availableLamports < challenge.stakeLamports) {
     return { ok: false, error: 'Insufficient Available App Wallet balance to match the stake.' };
+  }
+  return { ok: true };
+}
+
+export function canRejectChallenge(
+  challenge: Pick<Challenge, 'status' | 'creatorId' | 'opponentId' | 'invitedUid'>,
+  requesterUid: string
+): { ok: true } | { ok: false; error: string } {
+  if (challenge.status !== 'Awaiting Acceptance') {
+    return { ok: false, error: 'Only direct challenges awaiting your acceptance can be declined.' };
+  }
+  if (challenge.opponentId) {
+    return { ok: false, error: 'Challenge has already been accepted.' };
+  }
+  if (challenge.creatorId === requesterUid) {
+    return { ok: false, error: 'Creators should cancel rather than decline their own challenge.' };
+  }
+  if (challenge.invitedUid && challenge.invitedUid !== requesterUid) {
+    return { ok: false, error: 'Only the invited participant can decline this challenge.' };
   }
   return { ok: true };
 }
@@ -197,7 +246,7 @@ export function canCancelChallenge(
     return { ok: false, error: 'Cannot cancel after an opponent has matched the stake.' };
   }
   if (challenge.status !== 'Open' && challenge.status !== 'Awaiting Acceptance') {
-    return { ok: false, error: 'Only Open challenges can be cancelled.' };
+    return { ok: false, error: 'Only Open or Awaiting Acceptance challenges can be cancelled.' };
   }
   return { ok: true };
 }

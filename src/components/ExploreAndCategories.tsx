@@ -12,6 +12,7 @@ export function ExploreAndCategories({ initialView }: { initialView: 'explore' |
     challenges,
     categories,
     sportsFixtures,
+    sportsFixturesNotice,
     moviePredictions,
     locationPrompts,
     todPrompts,
@@ -35,6 +36,10 @@ export function ExploreAndCategories({ initialView }: { initialView: 'explore' |
     return matchesCat && matchesSearch;
   });
 
+  const incomingInvites = challenges.filter(
+    (ch) => ch.status === 'Awaiting Acceptance' && ch.invitedUid === currentUser.uid
+  );
+
   const openCreatorFor = (cat: ActiveCategoryId) => {
     setCreateDefaultCat(cat);
     setCreateOpen(true);
@@ -42,13 +47,45 @@ export function ExploreAndCategories({ initialView }: { initialView: 'explore' |
 
   return (
     <div className="space-y-8">
+      {incomingInvites.length > 0 && (
+        <div className="rounded-2xl bg-violet-600/15 border border-violet-500/40 p-4 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-xs font-semibold text-violet-200">
+              Incoming Direct Challenge Invites ({incomingInvites.length})
+            </p>
+          </div>
+          <div className="grid sm:grid-cols-2 gap-3">
+            {incomingInvites.map((inv) => (
+              <div
+                key={inv.id}
+                className="rounded-xl bg-[#07080D] border border-white/10 p-3.5 flex items-center justify-between gap-3"
+              >
+                <div className="min-w-0">
+                  <p className="text-xs text-sky-300 truncate">
+                    From @{inv.creatorUsername} · {formatSol(inv.stakeLamports, 2)} SOL
+                  </p>
+                  <p className="text-sm font-semibold text-white truncate">{inv.title}</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSelectedChallenge(inv)}
+                  className="px-3 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 text-xs font-semibold text-white shrink-0"
+                >
+                  Accept / Decline
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold text-white">
             {initialView === 'categories' ? 'Challenge Categories' : 'Explore Challenge Lobby'}
           </h1>
           <p className="text-xs text-slate-400 mt-1">
-            Browse open Solana PDA challenges or launch your own. Casino and Poker remain Coming Soon and disabled.
+            Browse open Solana escrow challenges or invite someone directly. Casino and Poker remain Coming Soon and disabled.
           </p>
         </div>
 
@@ -128,13 +165,30 @@ export function ExploreAndCategories({ initialView }: { initialView: 'explore' |
       {initialView === 'categories' && (
         <div className="grid lg:grid-cols-2 gap-6">
           <div className="rounded-2xl bg-[#0D101B] border border-white/10 p-5 space-y-4">
-            <h2 className="text-base font-semibold text-white">Curated Sports Fixtures</h2>
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-base font-semibold text-white">Curated Sports Fixtures</h2>
+              {sportsFixtures.some((f) => f.isDemoData) && (
+                <span className="px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/30 text-[10px] font-semibold text-amber-300">
+                  DEMO SAMPLE DATA
+                </span>
+              )}
+            </div>
+            {sportsFixturesNotice && (
+              <p className="text-[11px] text-amber-200/90 bg-amber-500/10 border border-amber-500/25 rounded-lg px-3 py-2">
+                {sportsFixturesNotice}
+              </p>
+            )}
             <div className="space-y-3">
               {sportsFixtures.map((fix) => (
                 <div key={fix.id} className="p-3.5 rounded-xl bg-[#07080D] border border-white/10 space-y-1">
-                  <p className="text-xs text-sky-300">
-                    {fix.league} · {new Date(fix.kickoffAt).toLocaleDateString()}
-                  </p>
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-xs text-sky-300">
+                      {fix.league} · {new Date(fix.kickoffAt).toLocaleDateString()}
+                    </p>
+                    {fix.isDemoData && (
+                      <span className="text-[10px] font-semibold text-amber-300">DEMO</span>
+                    )}
+                  </div>
                   <p className="text-sm font-semibold text-white">
                     {fix.homeTeam} vs {fix.awayTeam}
                   </p>
@@ -211,7 +265,21 @@ export function ExploreAndCategories({ initialView }: { initialView: 'explore' |
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">
-            {(['all', 'sports', 'location', 'truth_or_dare', 'movie_predictions', 'other'] as const).map((cat) => (
+            {(
+              [
+                'all',
+                'sports',
+                'chess_games',
+                'coding',
+                'skill',
+                'fitness',
+                'general_knowledge',
+                'location',
+                'truth_or_dare',
+                'movie_predictions',
+                'other',
+              ] as const
+            ).map((cat) => (
               <button
                 key={cat}
                 type="button"
@@ -248,9 +316,15 @@ export function ExploreAndCategories({ initialView }: { initialView: 'explore' |
               >
                 <div className="space-y-1.5">
                   <p className="text-xs text-slate-400">
+                    {ch.isDemoData && (
+                      <span className="inline-block mr-1.5 px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/30 text-[10px] font-semibold text-amber-300">
+                        DEMO
+                      </span>
+                    )}
                     {formatCategoryLabel(ch.category)} · @{ch.creatorUsername} ·{' '}
                     <span className="text-sky-300">{ch.status}</span>
-                    {ch.isDemoData && ' · Demo'}
+                    {ch.invitedUsername && ` · Invited @${ch.invitedUsername}`}
+                    {ch.hasDeadline === false && ' · No fixed deadline'}
                   </p>
                   <h3 className="text-base font-semibold text-white">{ch.title}</h3>
                   <p className="text-xs text-slate-300 leading-relaxed line-clamp-2">{ch.description}</p>
@@ -260,7 +334,7 @@ export function ExploreAndCategories({ initialView }: { initialView: 'explore' |
                   <div>
                     <p className="text-xs text-slate-400">Stake</p>
                     <p className="text-sm font-semibold text-white font-mono-tabular">
-                      {formatSol(ch.stakeLamports, 2)} SOL
+                      {formatSol(ch.stakeLamports, 2)} {ch.isDemoData ? 'DEMO SOL' : 'SOL'}
                     </p>
                   </div>
                   <div className="flex items-center gap-2">
@@ -285,7 +359,10 @@ export function ExploreAndCategories({ initialView }: { initialView: 'explore' |
                       onClick={() => setSelectedChallenge(ch)}
                       className="px-4 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 text-xs font-semibold text-white transition-colors"
                     >
-                      {ch.status === 'Open' && ch.creatorId !== currentUser.uid ? 'Review & Accept' : 'View Details'}
+                      {(ch.status === 'Open' || ch.status === 'Awaiting Acceptance') &&
+                      ch.creatorId !== currentUser.uid
+                        ? 'Review & Accept'
+                        : 'View Details'}
                     </button>
                   </div>
                 </div>

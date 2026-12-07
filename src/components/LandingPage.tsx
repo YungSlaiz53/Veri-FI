@@ -124,10 +124,10 @@ export function LandingPage() {
           <div className="grid lg:grid-cols-12 gap-10 items-stretch">
             <div className="lg:col-span-6 flex flex-col justify-center space-y-6">
               <p className="text-xs font-medium tracking-wide text-sky-400">
-                Social Prediction Markets · Solana Devnet
+                Bet. Chat. Win. · Challenge Someone &amp; CrowdCall
               </p>
               <h1 className="text-4xl sm:text-5xl lg:text-6xl font-bold text-white leading-[1.08] text-balance">
-                Trade real event probabilities on Solana.
+                Challenge friends, make CrowdCalls, and trade on Solana.
               </h1>
 
               <div className="flex flex-wrap items-center gap-3 pt-2">

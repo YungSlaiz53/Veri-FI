@@ -11,6 +11,7 @@ import {
 export function ExploreMarketsView() {
   const {
     markets,
+    isSimulatedMode,
     pmAmmSyncLoading,
     refreshOnChainMarkets,
     openMarketDetail,
@@ -42,7 +43,9 @@ export function ExploreMarketsView() {
         <div>
           <h1 className="text-2xl font-bold text-white">Explore Prediction Markets</h1>
           <p className="text-xs text-slate-400 mt-1">
-            Live Gaussian pm-AMM binary markets indexed directly from Solana Devnet.
+            {isSimulatedMode
+              ? 'Simulated Gaussian pm-AMM sample markets (DEMO MODE — simulated collateral and trades).'
+              : 'Live Gaussian pm-AMM binary markets indexed directly from Solana Devnet.'}
           </p>
         </div>
 
@@ -54,7 +57,7 @@ export function ExploreMarketsView() {
             className="px-3.5 py-2.5 rounded-xl bg-[#0D101B] hover:bg-[#141A2E] border border-white/15 text-xs font-medium text-slate-200 inline-flex items-center gap-1.5 whitespace-nowrap"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${pmAmmSyncLoading ? 'animate-spin' : ''}`} />
-            Refresh Devnet
+            {isSimulatedMode ? 'Refresh Markets' : 'Refresh Devnet'}
           </button>
           <button
             type="button"
@@ -132,11 +135,20 @@ export function ExploreMarketsView() {
         </div>
       </div>
 
+      {isSimulatedMode && (
+        <div className="rounded-xl bg-amber-500/10 border border-amber-500/30 px-4 py-2.5 text-xs text-amber-200 flex items-start gap-2.5">
+          <Info className="w-4 h-4 shrink-0 mt-0.5 text-amber-400" />
+          <span>
+            DEMO MODE: Sample markets labeled <strong className="text-amber-300">DEMO</strong> use the simulated Solana adapter and DEMO USDC balances. Trades are recorded locally and are not confirmed Solana transactions.
+          </span>
+        </div>
+      )}
+
       {politicsSelected && (
         <div className="rounded-xl bg-sky-500/10 border border-sky-500/30 px-4 py-3 text-xs text-sky-200 flex items-start gap-2.5">
           <Info className="w-4 h-4 shrink-0 mt-0.5 text-sky-400" />
           <span>
-            Politics & Public Events markets are subject to applicable regional legal requirements and participant jurisdiction eligibility. All markets currently execute on Solana Devnet using test collateral.
+            Politics &amp; Public Events markets are subject to applicable regional legal requirements and participant jurisdiction eligibility. All markets execute using test or simulated collateral only.
           </span>
         </div>
       )}
@@ -178,22 +190,40 @@ export function ExploreMarketsView() {
                 className="rounded-2xl bg-[#0D101B] border border-white/10 hover:border-violet-500/40 p-5 flex flex-col justify-between space-y-4 transition-colors"
               >
                 <div className="space-y-2">
-                  <p className="text-xs text-slate-400">
-                    Market #{m.onChainMarketId} · {formatPredictionCategory(m.category)} ·{' '}
-                    <span
-                      className={
-                        m.status === 'Resolved'
-                          ? 'text-emerald-300'
-                          : m.status === 'Disputed'
-                          ? 'text-amber-300'
-                          : 'text-sky-300'
-                      }
-                    >
-                      {m.status}
+                  {m.imageUrl && (
+                    <div className="h-32 rounded-xl overflow-hidden border border-white/10 bg-[#07080D]">
+                      <img
+                        src={m.imageUrl}
+                        alt={m.title}
+                        referrerPolicy="no-referrer"
+                        className="w-full h-full object-cover"
+                      />
+                    </div>
+                  )}
+                  <div className="flex flex-wrap items-center gap-1.5 text-xs text-slate-400">
+                    {(m.isDemoData || m.executionMode === 'simulated') && (
+                      <span className="px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/30 text-[10px] font-semibold text-amber-300">
+                        DEMO
+                      </span>
+                    )}
+                    <span>
+                      Market #{m.onChainMarketId} · {formatPredictionCategory(m.category)} ·{' '}
+                      <span
+                        className={
+                          m.status === 'Resolved'
+                            ? 'text-emerald-300'
+                            : m.status === 'Disputed'
+                            ? 'text-amber-300'
+                            : 'text-sky-300'
+                        }
+                      >
+                        {m.status}
+                      </span>
+                      {' · '}
+                      <span>{m.isDynamic ? 'Dynamic L_t' : 'Static L'}</span>
+                      {m.featured && <span className="text-violet-300"> · Featured</span>}
                     </span>
-                    {' · '}
-                    <span>{m.isDynamic ? 'Dynamic L_t' : 'Static L'}</span>
-                  </p>
+                  </div>
                   <h2 className="text-base font-semibold text-white">{m.title}</h2>
                   <p className="text-xs text-slate-400 line-clamp-2">{m.description}</p>
                 </div>
@@ -211,18 +241,27 @@ export function ExploreMarketsView() {
                     <div className="h-full bg-emerald-500" style={{ width: `${yesPct}%` }} />
                   </div>
 
-                  <div className="flex items-center justify-between gap-2 text-xs text-slate-400 pt-1">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400 pt-1">
                     <span className="font-mono-tabular">
                       Pool: {formatMicroUnits(m.totalCollateralRaw, 2)} {m.collateralSymbol} · Fee{' '}
                       {(m.feeBps / 100).toFixed(2)}%
                     </span>
-                    <button
-                      type="button"
-                      onClick={() => openMarketDetail(m.id)}
-                      className="px-4 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 text-xs font-semibold text-white whitespace-nowrap"
-                    >
-                      {m.resolved ? 'View Outcome' : 'Trade Market'}
-                    </button>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => openMarketDetail(m.id, 'crowdcall')}
+                        className="px-3 py-2 rounded-xl bg-[#07080D] hover:bg-white/5 border border-sky-500/35 text-xs font-semibold text-sky-300 whitespace-nowrap"
+                      >
+                        CrowdCall
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => openMarketDetail(m.id)}
+                        className="px-4 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 text-xs font-semibold text-white whitespace-nowrap"
+                      >
+                        {m.resolved ? 'View Outcome' : 'Trade Market'}
+                      </button>
+                    </div>
                   </div>
                 </div>
               </div>

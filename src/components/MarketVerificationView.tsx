@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { ExternalLink, Lock, Scale, ShieldCheck } from 'lucide-react';
 import { useVeriFi } from '../lib/store';
 import { formatResolverRoleLabel } from '../utils/pmAmmMath';
-import { getExplorerTxUrl, shortenAddress } from '../lib/solana';
+import { getExplorerTxUrl, isSafeExplorerTarget, isSimulatedIdentifier, shortenAddress } from '../lib/solana';
 
 export function MarketVerificationView() {
   const {
@@ -192,13 +192,20 @@ export function MarketVerificationView() {
                   className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
                 >
                   <div className="space-y-1 min-w-0">
-                    <p className="font-semibold text-white truncate">
-                      #{m.onChainMarketId} · {m.title}
+                    <p className="font-semibold text-white truncate flex items-center gap-1.5">
+                      {(m.isDemoData || m.executionMode === 'simulated') && (
+                        <span className="px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/30 text-[10px] font-semibold text-amber-300 shrink-0">
+                          DEMO
+                        </span>
+                      )}
+                      <span>#{m.onChainMarketId} · {m.title}</span>
                     </p>
                     <p className="text-slate-400">
                       Closes {new Date(m.closingTime).toLocaleString()} · Authority:{' '}
                       <span className="font-mono-tabular text-slate-200">
-                        {shortenAddress(m.authorityPubkey, 6)}
+                        {isSimulatedIdentifier(m.authorityPubkey)
+                          ? `${m.authorityPubkey} (SIMULATED)`
+                          : shortenAddress(m.authorityPubkey, 6)}
                       </span>
                     </p>
                     <p className="text-slate-400 truncate">
@@ -245,7 +252,7 @@ export function MarketVerificationView() {
                       <p className="text-slate-400">
                         {log.actorLabel} ({log.actorRole})
                       </p>
-                      {log.txSignature ? (
+                      {log.txSignature && isSafeExplorerTarget(log.txSignature) ? (
                         <a
                           href={getExplorerTxUrl(log.txSignature)}
                           target="_blank"
@@ -255,6 +262,10 @@ export function MarketVerificationView() {
                           Solana Tx
                           <ExternalLink className="w-3 h-3" />
                         </a>
+                      ) : log.txSignature && isSimulatedIdentifier(log.txSignature) ? (
+                        <span className="inline-flex items-center px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/30 text-[10px] font-semibold text-amber-300">
+                          SIMULATED
+                        </span>
                       ) : (
                         <p className="text-slate-500">{new Date(log.createdAt).toLocaleString()}</p>
                       )}

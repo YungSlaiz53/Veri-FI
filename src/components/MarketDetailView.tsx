@@ -4,10 +4,14 @@ import {
   ArrowLeft,
   CheckCircle2,
   ExternalLink,
+  Flag,
   MessageSquare,
+  Reply,
   Scale,
+  Send,
   Share2,
   ShieldCheck,
+  Sparkles,
 } from 'lucide-react';
 import { useVeriFi } from '../lib/store';
 import {
@@ -18,25 +22,34 @@ import {
   quoteBuyOutcome,
   quoteSellOutcome,
 } from '../utils/pmAmmMath';
-import { getExplorerAddressUrl, shortenAddress } from '../lib/solana';
+import { computeCrowdConsensus } from '../utils/crowdCallLogic';
+import { getExplorerAddressUrl, isSafeExplorerTarget, isSimulatedIdentifier, shortenAddress } from '../lib/solana';
 
 export function MarketDetailView() {
   const {
     markets,
     selectedMarketId,
     setActiveTab,
+    openMarketDetail,
     currentUser,
+    users,
     walletTokenBalances,
+    simulatedWallet,
+    isSimulatedMode,
     userPositions,
     marketTrades,
     marketComments,
     marketDisputes,
     marketAuditLogs,
+    crowdCallPredictions,
+    predictionGroups,
     tradePredictionMarket,
     redeemPredictionMarket,
     resolvePredictionMarket,
     submitMarketDispute,
     addMarketComment,
+    reportMarketComment,
+    shareToUserChat,
     pushToast,
   } = useVeriFi();
 
@@ -49,6 +62,14 @@ export function MarketDetailView() {
 
   const [commentBody, setCommentBody] = useState('');
   const [commentStance, setCommentStance] = useState<'YES' | 'NO' | 'NEUTRAL'>('NEUTRAL');
+  const [replyToId, setReplyToId] = useState<string | null>(null);
+  const [replyBody, setReplyBody] = useState('');
+  const [reportingId, setReportingId] = useState<string | null>(null);
+  const [reportReason, setReportReason] = useState('');
+  const [shareChatUid, setShareChatUid] = useState(() => {
+    const peer = users.find((u) => u.uid !== currentUser.uid && u.status === 'active');
+    return peer?.uid || '';
+  });
 
   const [disputeOpen, setDisputeOpen] = useState(false);
   const [disputeReason, setDisputeReason] = useState('');
@@ -107,17 +128,46 @@ export function MarketDetailView() {
     );
   }
 
+  const isSimulatedMarket = Boolean(
+    isSimulatedMode ||
+      market.isDemoData ||
+      market.executionMode === 'simulated' ||
+      isSimulatedIdentifier(market.marketPda)
+  );
   const pos = userPositions[market.id] || { yesRaw: 0, noRaw: 0, lpRaw: 0 };
   const yesPct = Math.round(market.yesProbability * 100);
   const noPct = 100 - yesPct;
   const nowUnix = Math.floor(Date.now() / 1000);
   const pastClosing = nowUnix >= market.resolutionTimeUnix;
-  const isAuthority =
-    Boolean(currentUser.connectedSolanaPubkey) &&
-    currentUser.connectedSolanaPubkey === market.authorityPubkey;
+  const isAuthority = Boolean(
+    (currentUser.connectedSolanaPubkey &&
+      currentUser.connectedSolanaPubkey === market.authorityPubkey) ||
+      (isSimulatedMarket &&
+        (market.creatorUid === currentUser.uid || market.authorityPubkey.startsWith('SIM_')))
+  );
 
   const relatedTrades = marketTrades.filter((t) => t.marketId === market.id);
-  const relatedComments = marketComments.filter((c) => c.marketId === market.id);
+  const relatedComments = marketComments.filter(
+    (c) => c.marketId === market.id && c.moderationStatus !== 'hidden'
+  );
+  const topLevelComments = relatedComments.filter((c) => !c.parentCommentId);
+  const repliesByParent = relatedComments.reduce<Record<string, typeof relatedComments>>(
+    (acc, c) => {
+      if (c.parentCommentId) {
+        if (!acc[c.parentCommentId]) acc[c.parentCommentId] = [];
+        acc[c.parentCommentId].push(c);
+      }
+      return acc;
+    },
+    {}
+  );
+  const crowdConsensus = computeCrowdConsensus({
+    market,
+    predictions: crowdCallPredictions,
+    viewerUid: currentUser.uid,
+    groupsById: new Map(predictionGroups.map((g) => [g.id, g])),
+  });
+  const sharePeers = users.filter((u) => u.uid !== currentUser.uid && u.status === 'active');
   const relatedDisputes = marketDisputes.filter((d) => d.marketId === market.id);
   const relatedLogs = marketAuditLogs.filter((l) => l.marketId === market.id);
 
@@ -178,7 +228,38 @@ export function MarketDetailView() {
           Back to Explore Markets
         </button>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {sharePeers.length > 0 && (
+            <div className="flex items-center gap-1.5">
+              <select
+                aria-label="Select friend to share market"
+                value={shareChatUid}
+                onChange={(e) => setShareChatUid(e.target.value)}
+                className="px-2.5 py-1.5 rounded-lg bg-[#0D101B] border border-white/15 text-xs text-white"
+              >
+                {sharePeers.map((u) => (
+                  <option key={u.uid} value={u.uid}>
+                    {u.nickname || `@${u.username}`}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                onClick={() =>
+                  void shareToUserChat(shareChatUid || sharePeers[0].uid, {
+                    kind: 'market_share',
+                    body: `Check out Market #${market.onChainMarketId}: ${market.title} (YES ${yesPct}%)`,
+                    marketId: market.id,
+                    marketTitle: market.title,
+                  })
+                }
+                className="px-3 py-1.5 rounded-lg bg-sky-600/20 hover:bg-sky-600/35 border border-sky-500/35 text-xs text-sky-200 inline-flex items-center gap-1.5"
+              >
+                <Send className="w-3.5 h-3.5" />
+                Send to Chat
+              </button>
+            </div>
+          )}
           <button
             type="button"
             onClick={async () => {
@@ -195,15 +276,21 @@ export function MarketDetailView() {
             <Share2 className="w-3.5 h-3.5" />
             Share
           </button>
-          <a
-            href={getExplorerAddressUrl(market.marketPda)}
-            target="_blank"
-            rel="noreferrer"
-            className="px-3 py-1.5 rounded-lg bg-[#0D101B] border border-white/15 text-xs text-sky-400 hover:text-sky-300 inline-flex items-center gap-1.5"
-          >
-            Solana Explorer (Devnet)
-            <ExternalLink className="w-3.5 h-3.5" />
-          </a>
+          {!isSimulatedMarket && isSafeExplorerTarget(market.marketPda) ? (
+            <a
+              href={getExplorerAddressUrl(market.marketPda)}
+              target="_blank"
+              rel="noreferrer"
+              className="px-3 py-1.5 rounded-lg bg-[#0D101B] border border-white/15 text-xs text-sky-400 hover:text-sky-300 inline-flex items-center gap-1.5"
+            >
+              Solana Explorer (Devnet)
+              <ExternalLink className="w-3.5 h-3.5" />
+            </a>
+          ) : (
+            <span className="px-3 py-1.5 rounded-lg bg-amber-500/15 border border-amber-500/30 text-xs font-semibold text-amber-300">
+              DEMO · Simulated Market
+            </span>
+          )}
         </div>
       </div>
 
@@ -211,8 +298,23 @@ export function MarketDetailView() {
         {/* Left Column: Market Stats, Rules, Authority, Comments, Audit */}
         <div className="lg:col-span-7 space-y-6">
           <section className="rounded-2xl bg-[#0D101B] border border-white/10 p-6 space-y-5">
+            {market.imageUrl && (
+              <div className="h-48 rounded-xl overflow-hidden border border-white/10 bg-[#07080D]">
+                <img
+                  src={market.imageUrl}
+                  alt={market.title}
+                  referrerPolicy="no-referrer"
+                  className="w-full h-full object-cover"
+                />
+              </div>
+            )}
             <div className="space-y-2">
               <p className="text-xs text-slate-400">
+                {isSimulatedMarket && (
+                  <span className="inline-block mr-1.5 px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/30 text-[10px] font-semibold text-amber-300">
+                    DEMO
+                  </span>
+                )}
                 Market #{market.onChainMarketId} · {formatPredictionCategory(market.category)} ·{' '}
                 <span
                   className={
@@ -225,8 +327,11 @@ export function MarketDetailView() {
                 >
                   {market.status}
                 </span>
+                {market.openingTime && ` · Opens ${new Date(market.openingTime).toLocaleDateString()}`}
                 {' · '}
                 Closes {new Date(market.closingTime).toLocaleString()}
+                {market.resolutionDeadline &&
+                  ` · Resolution Due ${new Date(market.resolutionDeadline).toLocaleDateString()}`}
               </p>
               <h1 className="text-2xl font-bold text-white leading-snug">{market.title}</h1>
               <p className="text-sm text-slate-300 leading-relaxed">{market.description}</p>
@@ -280,7 +385,8 @@ export function MarketDetailView() {
                 <div className="space-y-1">
                   <p className="text-sm font-semibold text-emerald-300 flex items-center gap-1.5">
                     <CheckCircle2 className="w-4 h-4" />
-                    Finalized On-Chain Outcome: {market.winningOutcome ? 'YES' : 'NO'}
+                    Finalized {isSimulatedMarket ? 'Simulated' : 'On-Chain'} Outcome:{' '}
+                    {market.winningOutcome ? 'YES' : 'NO'}
                   </p>
                   {market.resolvedEvidenceUrl && (
                     <p className="text-xs text-slate-300">
@@ -298,6 +404,33 @@ export function MarketDetailView() {
                 </button>
               </div>
             )}
+            {/* CrowdCall Comparison Banner (Respects Call First, Reveal Later) */}
+            <div className="rounded-xl bg-[#07080D] border border-sky-500/30 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="space-y-1 text-xs">
+                <p className="font-semibold text-sky-300 flex items-center gap-1.5">
+                  <Sparkles className="w-3.5 h-3.5" />
+                  CrowdCall Social Consensus ({crowdConsensus.totalCalls} calls)
+                </p>
+                {crowdConsensus.revealed && crowdConsensus.yesPct !== null ? (
+                  <p className="text-slate-300 font-mono-tabular">
+                    Crowd: {crowdConsensus.yesPct}% YES · Avg Confidence {crowdConsensus.avgConfidencePct ?? 0}%
+                    {crowdConsensus.viewerCall &&
+                      ` · Your Original Call: ${crowdConsensus.viewerCall.originalSide} (${crowdConsensus.viewerCall.originalConfidence}%)`}
+                  </p>
+                ) : (
+                  <p className="text-slate-400">
+                    Crowd consensus is hidden until you lock your own independent CrowdCall prediction.
+                  </p>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => openMarketDetail(market.id, 'crowdcall')}
+                className="px-3.5 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-xs font-semibold text-white shrink-0"
+              >
+                {crowdConsensus.viewerCall ? 'Manage CrowdCall' : 'Make CrowdCall'}
+              </button>
+            </div>
           </section>
 
           {/* Resolution Rules, Disclosed Authority & Dispute Section */}
@@ -426,7 +559,9 @@ export function MarketDetailView() {
                       disabled={tradingBusy}
                       className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold text-white"
                     >
-                      Sign resolve_market on Solana Devnet
+                      {isSimulatedMarket
+                        ? 'Confirm Simulated Resolution (DEMO)'
+                        : 'Sign resolve_market on Solana Devnet'}
                     </button>
                   </form>
                 ) : (
@@ -481,29 +616,128 @@ export function MarketDetailView() {
             </form>
 
             <div className="divide-y divide-white/10">
-              {relatedComments.length === 0 ? (
+              {topLevelComments.length === 0 ? (
                 <p className="text-xs text-slate-400 py-2">No comments yet. Start the discussion above.</p>
               ) : (
-                relatedComments.map((c) => (
-                  <div key={c.id} className="py-3 space-y-1">
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="font-semibold text-white">
-                        {c.authorNickname || `@${c.authorUsername}`}{' '}
-                        {c.sideStance && c.sideStance !== 'NEUTRAL' && (
-                          <span
-                            className={
-                              c.sideStance === 'YES' ? 'text-emerald-300' : 'text-rose-300'
-                            }
+                topLevelComments.map((c) => {
+                  const childReplies = repliesByParent[c.id] || [];
+                  return (
+                    <div key={c.id} className="py-3 space-y-2">
+                      <div className="flex items-center justify-between gap-2 text-xs">
+                        <span className="font-semibold text-white">
+                          {c.authorNickname || `@${c.authorUsername}`}{' '}
+                          {c.sideStance && c.sideStance !== 'NEUTRAL' && (
+                            <span
+                              className={
+                                c.sideStance === 'YES' ? 'text-emerald-300' : 'text-rose-300'
+                              }
+                            >
+                              · Backing {c.sideStance}
+                            </span>
+                          )}
+                        </span>
+                        <span className="text-slate-500">{new Date(c.createdAt).toLocaleString()}</span>
+                      </div>
+                      <p className="text-xs text-slate-300 leading-relaxed">{c.body}</p>
+                      <div className="flex items-center gap-3 text-[11px] text-slate-400">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setReplyToId(replyToId === c.id ? null : c.id);
+                            setReplyBody('');
+                          }}
+                          className="hover:text-sky-300 inline-flex items-center gap-1"
+                        >
+                          <Reply className="w-3 h-3" />
+                          Reply
+                        </button>
+                        {!c.reported ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setReportingId(reportingId === c.id ? null : c.id);
+                              setReportReason('');
+                            }}
+                            className="hover:text-rose-300 inline-flex items-center gap-1"
                           >
-                            · Backing {c.sideStance}
-                          </span>
+                            <Flag className="w-3 h-3" />
+                            Report
+                          </button>
+                        ) : (
+                          <span className="text-amber-300">Reported for review</span>
                         )}
-                      </span>
-                      <span className="text-slate-500">{new Date(c.createdAt).toLocaleString()}</span>
+                      </div>
+
+                      {replyToId === c.id && (
+                        <div className="flex gap-2 pt-1 pl-3 border-l border-violet-500/35">
+                          <input
+                            type="text"
+                            value={replyBody}
+                            onChange={(e) => setReplyBody(e.target.value)}
+                            placeholder={`Reply to ${c.authorNickname || `@${c.authorUsername}`}...`}
+                            className="flex-1 px-3 py-1.5 rounded-lg bg-[#07080D] border border-white/15 text-xs text-white"
+                          />
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const ok = await addMarketComment(market.id, replyBody, 'NEUTRAL', c.id);
+                              if (ok) {
+                                setReplyBody('');
+                                setReplyToId(null);
+                              }
+                            }}
+                            className="px-3 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 text-xs font-semibold text-white"
+                          >
+                            Send Reply
+                          </button>
+                        </div>
+                      )}
+
+                      {reportingId === c.id && (
+                        <div className="flex gap-2 pt-1 pl-3 border-l border-rose-500/40">
+                          <input
+                            type="text"
+                            value={reportReason}
+                            onChange={(e) => setReportReason(e.target.value)}
+                            placeholder="Reason for reporting this comment..."
+                            className="flex-1 px-3 py-1.5 rounded-lg bg-[#07080D] border border-white/15 text-xs text-white"
+                          />
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const ok = await reportMarketComment(c.id, market.id, reportReason);
+                              if (ok) {
+                                setReportReason('');
+                                setReportingId(null);
+                              }
+                            }}
+                            className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-xs font-semibold text-white"
+                          >
+                            Submit Report
+                          </button>
+                        </div>
+                      )}
+
+                      {childReplies.length > 0 && (
+                        <div className="pl-4 ml-1 border-l border-white/10 space-y-2 pt-1">
+                          {childReplies.map((r) => (
+                            <div key={r.id} className="rounded-lg bg-[#07080D] p-2.5 text-xs space-y-1">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="font-semibold text-slate-200">
+                                  {r.authorNickname || `@${r.authorUsername}`}
+                                </span>
+                                <span className="text-[11px] text-slate-500">
+                                  {new Date(r.createdAt).toLocaleString()}
+                                </span>
+                              </div>
+                              <p className="text-slate-300">{r.body}</p>
+                            </div>
+                          ))}
+                        </div>
+                      )}
                     </div>
-                    <p className="text-xs text-slate-300">{c.body}</p>
-                  </div>
-                ))
+                  );
+                })
               )}
             </div>
           </section>
@@ -515,9 +749,17 @@ export function MarketDetailView() {
             <div className="flex items-center justify-between">
               <h2 className="text-base font-semibold text-white">Trade Outcome Shares</h2>
               <span className="text-xs text-slate-400 font-mono-tabular">
-                {market.collateralSymbol} Collateral
+                {isSimulatedMarket
+                  ? `SIMULATED · DEMO ${market.collateralSymbol}`
+                  : `${market.collateralSymbol} Collateral`}
               </span>
             </div>
+
+            {isSimulatedMarket && (
+              <div className="rounded-xl bg-amber-500/10 border border-amber-500/25 px-3 py-2 text-[11px] text-amber-200">
+                Simulated trade ticket: uses DEMO USDC and updates your simulated portfolio without sending a real Solana transaction.
+              </div>
+            )}
 
             {/* Buy / Sell Mode */}
             <div className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-[#07080D] border border-white/10">
@@ -574,19 +816,19 @@ export function MarketDetailView() {
                 <div className="flex items-center justify-between text-xs text-slate-400 mb-1">
                   <label htmlFor="trade-amount">
                     {tradeMode === 'buy'
-                      ? `Spend (${market.collateralSymbol})`
+                      ? `Spend (${isSimulatedMarket ? `DEMO ${market.collateralSymbol}` : market.collateralSymbol})`
                       : `Sell (${tradeSide.toUpperCase()} Shares)`}
                   </label>
                   <span className="font-mono-tabular">
                     {tradeMode === 'buy'
-                      ? walletTokenBalances
+                      ? !isSimulatedMarket && walletTokenBalances
                         ? `Bal: ${formatMicroUnits(
                             market.collateralSymbol === 'USDG'
                               ? walletTokenBalances.usdgRaw
                               : walletTokenBalances.usdcRaw,
                             2
                           )} ${market.collateralSymbol}`
-                        : 'Connect wallet'
+                        : `Bal: ${formatMicroUnits(simulatedWallet.usdcRaw, 2)} DEMO USDC`
                       : `Held: ${formatMicroUnits(
                           tradeSide === 'yes' ? pos.yesRaw : pos.noRaw,
                           2
@@ -671,7 +913,7 @@ export function MarketDetailView() {
                 </div>
               )}
 
-              {!currentUser.connectedSolanaPubkey ? (
+              {!isSimulatedMarket && !currentUser.connectedSolanaPubkey ? (
                 <button
                   type="button"
                   onClick={() => setActiveTab('wallet')}
@@ -686,18 +928,24 @@ export function MarketDetailView() {
                   className="w-full py-3 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-xs font-semibold text-white"
                 >
                   {tradingBusy
-                    ? 'Awaiting Wallet Signature...'
+                    ? isSimulatedMarket
+                      ? 'Executing Simulated Trade...'
+                      : 'Awaiting Wallet Signature...'
                     : market.resolved
                     ? 'Market Resolved'
+                    : isSimulatedMarket
+                    ? `${tradeMode === 'buy' ? 'Confirm Simulated Buy' : 'Confirm Simulated Sell'} ${tradeSide.toUpperCase()} (DEMO)`
                     : `${tradeMode === 'buy' ? 'Confirm Buy' : 'Confirm Sell'} ${tradeSide.toUpperCase()} on Devnet`}
                 </button>
               )}
             </form>
           </section>
 
-          {/* User On-Chain Position */}
+          {/* User Position */}
           <section className="rounded-2xl bg-[#0D101B] border border-white/10 p-5 space-y-3">
-            <h2 className="text-sm font-semibold text-white">Your On-Chain Position</h2>
+            <h2 className="text-sm font-semibold text-white">
+              {isSimulatedMarket ? 'Your Simulated Position (DEMO)' : 'Your On-Chain Position'}
+            </h2>
             <div className="grid grid-cols-3 gap-3 text-xs">
               <div>
                 <p className="text-slate-400">YES Shares</p>
@@ -742,24 +990,40 @@ export function MarketDetailView() {
                   <p className="text-slate-300">{log.details}</p>
                 </div>
               ))}
-              {relatedTrades.slice(0, 4).map((t) => (
-                <div key={t.id} className="flex items-center justify-between py-1.5 border-b border-white/5 last:border-0">
-                  <span className="text-slate-300">
-                    @{t.traderUsername} · {t.action.replace('_', ' ')}
-                  </span>
-                  <a
-                    href={t.explorerUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="text-sky-400 hover:text-sky-300 font-mono-tabular"
-                  >
-                    {formatMicroUnits(t.collateralAmountRaw, 2)} {market.collateralSymbol}
-                  </a>
-                </div>
-              ))}
+              {relatedTrades.slice(0, 4).map((t) => {
+                const isSim = Boolean(t.isSimulated || t.status === 'simulated' || !t.explorerUrl);
+                return (
+                  <div key={t.id} className="flex items-center justify-between py-1.5 border-b border-white/5 last:border-0">
+                    <span className="text-slate-300 flex items-center gap-1.5">
+                      <span>@{t.traderUsername} · {t.action.replace('_', ' ')}</span>
+                      {isSim && (
+                        <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-[10px] font-semibold text-amber-300">
+                          SIMULATED
+                        </span>
+                      )}
+                    </span>
+                    {!isSim && t.explorerUrl && isSafeExplorerTarget(t.explorerUrl) ? (
+                      <a
+                        href={t.explorerUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="text-sky-400 hover:text-sky-300 font-mono-tabular"
+                      >
+                        {formatMicroUnits(t.collateralAmountRaw, 2)} {market.collateralSymbol}
+                      </a>
+                    ) : (
+                      <span className="text-amber-200 font-mono-tabular">
+                        {formatMicroUnits(t.collateralAmountRaw, 2)} DEMO {market.collateralSymbol}
+                      </span>
+                    )}
+                  </div>
+                );
+              })}
               {relatedDisputes.length === 0 && relatedLogs.length === 0 && relatedTrades.length === 0 && (
                 <p className="text-slate-400">
-                  On-chain PDA {shortenAddress(market.marketPda, 6)} synced from Devnet. Session trades and disputes appear here once submitted.
+                  {isSimulatedMarket
+                    ? `Simulated market ${market.marketPda} (DEMO). Session simulated trades and disputes appear here once submitted.`
+                    : `On-chain PDA ${shortenAddress(market.marketPda, 6)} synced from Devnet. Session trades and disputes appear here once submitted.`}
                 </p>
               )}
             </div>

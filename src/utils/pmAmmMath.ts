@@ -415,6 +415,9 @@ export interface MarketCreationValidationInput {
   resolutionRules: string;
   evidenceSource: string;
   closingTimeIso: string;
+  openingTimeIso?: string;
+  resolutionDeadlineIso?: string;
+  imageUrl?: string;
   initialLiquidityUsdc: number;
   initialProbPct: number;
   feeBps: number;
@@ -437,10 +440,31 @@ export function validatePredictionMarketInput(
   if (input.evidenceSource.trim().length < 5 || input.evidenceSource.trim().length > 300) {
     return { ok: false, error: 'Provide an authoritative evidence source URL or publication.' };
   }
+  if (input.imageUrl && input.imageUrl.trim().length > 0) {
+    const trimmedUrl = input.imageUrl.trim();
+    if (!/^https?:\/\/.+/i.test(trimmedUrl) && !trimmedUrl.startsWith('/')) {
+      return { ok: false, error: 'Market image URL must start with https://, http://, or /.' };
+    }
+  }
   const nowMs = input.nowMs ?? Date.now();
   const closeMs = Date.parse(input.closingTimeIso);
   if (!Number.isFinite(closeMs) || closeMs <= nowMs + 5 * 60_000) {
     return { ok: false, error: 'Closing time must be at least 5 minutes in the future.' };
+  }
+  if (input.openingTimeIso) {
+    const openMs = Date.parse(input.openingTimeIso);
+    if (!Number.isFinite(openMs)) {
+      return { ok: false, error: 'Opening time must be a valid date/time.' };
+    }
+    if (openMs >= closeMs) {
+      return { ok: false, error: 'Opening time must be earlier than the market closing time.' };
+    }
+  }
+  if (input.resolutionDeadlineIso) {
+    const deadlineMs = Date.parse(input.resolutionDeadlineIso);
+    if (!Number.isFinite(deadlineMs) || deadlineMs < closeMs) {
+      return { ok: false, error: 'Resolution deadline must be at or after the market closing time.' };
+    }
   }
   if (!Number.isFinite(input.initialLiquidityUsdc) || input.initialLiquidityUsdc < 1) {
     return { ok: false, error: 'Initial pm-AMM pool liquidity must be at least 1.00 USDC.' };

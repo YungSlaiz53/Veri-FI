@@ -13,21 +13,24 @@ import { useVeriFi } from '../lib/store';
 import {
   detectInstalledWallets,
   getExplorerTxUrl,
+  isSafeExplorerTarget,
   sendDevnetDepositTx,
   shortenAddress,
 } from '../lib/solana';
 import { calculateWithdrawalBreakdown, formatSnakeLabel, formatSol } from '../utils/escrowLogic';
 import { formatMicroUnits } from '../utils/pmAmmMath';
-import { PM_AMM_PROGRAM_ID } from '../lib/pmAmm';
 
 export function WalletView() {
   const {
     currentUser,
     wallet,
     walletTokenBalances,
+    simulatedWallet,
     ledger,
     users,
     devnetInfo,
+    runtimeConfig,
+    isSimulatedMode,
     appFeeBps,
     connectPrivateWallet,
     disconnectPrivateWallet,
@@ -62,8 +65,20 @@ export function WalletView() {
     withdrawPreview = null;
   }
 
+  const devnetDepositsEnabled = Boolean(
+    devnetInfo.rpcConfigured && devnetInfo.treasuryPubkey && !isSimulatedMode
+  );
+
   const handleWalletDeposit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!devnetDepositsEnabled || !devnetInfo.treasuryPubkey) {
+      pushToast(
+        'info',
+        'Devnet Deposits Unavailable in Demo Mode',
+        'Configure SOLANA_RPC_URL, SOLANA_PROGRAM_ID, and VERIFI_TREASURY_PUBKEY to accept real Devnet deposits.'
+      );
+      return;
+    }
     if (!currentUser.connectedSolanaPubkey || !currentUser.walletProvider) {
       pushToast('error', 'Connect Phantom or Solflare first');
       return;
@@ -79,7 +94,8 @@ export function WalletView() {
         currentUser.walletProvider,
         currentUser.connectedSolanaPubkey,
         devnetInfo.treasuryPubkey,
-        amt
+        amt,
+        devnetInfo.rpcUrl || undefined
       );
       setDepositSig(sig);
       await verifyDevnetDeposit(sig, amt);
@@ -136,17 +152,19 @@ export function WalletView() {
         >
           <div className="flex items-center justify-between gap-4">
             <div>
-              <p className="text-xs text-violet-300 font-semibold">System A · In-App Ledger Account</p>
+              <p className="text-xs text-violet-300 font-semibold">
+                System A · In-App Ledger Account {isSimulatedMode ? '(DEMO MODE)' : ''}
+              </p>
               <h2 className="text-xl font-bold text-white mt-0.5">Veri-Fi App Wallet</h2>
             </div>
             <span className="text-xs text-slate-400 font-mono-tabular">
-              Solana {devnetInfo.cluster.toUpperCase()}
+              {isSimulatedMode ? 'SIMULATED ADAPTER' : `Solana ${devnetInfo.cluster.toUpperCase()}`}
             </span>
           </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-2 border-t border-white/10">
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 pt-2 border-t border-white/10">
             <div>
-              <p className="text-xs text-slate-400">Total Balance</p>
+              <p className="text-xs text-slate-400">Total {isSimulatedMode ? 'DEMO SOL' : 'SOL'}</p>
               <p className="text-lg font-bold text-white font-mono-tabular mt-0.5">
                 {formatSol(totalLamports, 4)}
               </p>
@@ -167,6 +185,12 @@ export function WalletView() {
               <p className="text-xs text-slate-400">Pending</p>
               <p className="text-lg font-bold text-amber-300 font-mono-tabular mt-0.5">
                 {formatSol(wallet.pendingLamports, 4)}
+              </p>
+            </div>
+            <div>
+              <p className="text-xs text-slate-400">DEMO USDC</p>
+              <p className="text-lg font-bold text-amber-200 font-mono-tabular mt-0.5">
+                {formatMicroUnits(simulatedWallet.usdcRaw, 2)}
               </p>
             </div>
           </div>
@@ -200,8 +224,14 @@ export function WalletView() {
 
           {actionTab === 'deposit' && (
             <div className="space-y-4">
+              {!devnetDepositsEnabled && (
+                <div className="rounded-xl bg-amber-500/10 border border-amber-500/30 p-3 text-xs text-amber-200">
+                  Devnet Deposit Verification Notice: <span className="font-mono-tabular">SOLANA_RPC_URL</span> or{' '}
+                  <span className="font-mono-tabular">VERIFI_TREASURY_PUBKEY</span> is not configured in the current environment, so live on-chain deposit verification is paused. Use your pre-funded <strong className="text-amber-300">DEMO SOL / DEMO USDC</strong> balances to explore all features.
+                </div>
+              )}
               <p className="text-xs text-slate-300 leading-relaxed">
-                Deposit Solana Devnet SOL from your connected Phantom or Solflare wallet, or verify an existing Devnet transaction signature directly via Solana RPC. Unconfirmed deposits are never credited.
+                Deposit Solana Devnet SOL from your connected Phantom or Solflare wallet, or verify an existing Devnet transaction signature directly via Solana RPC. Unconfirmed or simulated deposits are never credited as on-chain funds.
               </p>
 
               <form onSubmit={handleWalletDeposit} className="space-y-3">
@@ -223,7 +253,7 @@ export function WalletView() {
                   <div className="flex items-end">
                     <button
                       type="submit"
-                      disabled={busy || !currentUser.connectedSolanaPubkey}
+                      disabled={busy || !currentUser.connectedSolanaPubkey || !devnetDepositsEnabled}
                       className="w-full py-2.5 px-4 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-xs font-semibold text-white transition-colors"
                     >
                       Approve in Connected Wallet
@@ -247,7 +277,7 @@ export function WalletView() {
                   />
                   <button
                     type="submit"
-                    disabled={busy || !depositSig.trim()}
+                    disabled={busy || !depositSig.trim() || !devnetInfo.rpcConfigured}
                     className="px-4 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-500 disabled:opacity-50 text-xs font-semibold text-white whitespace-nowrap"
                   >
                     Verify on Devnet
@@ -516,17 +546,44 @@ export function WalletView() {
 
           <div className="pt-4 border-t border-white/10 text-xs text-slate-400 space-y-1.5">
             <p>
+              Adapter Mode:{' '}
+              <span className="font-mono-tabular text-amber-300 font-semibold">
+                {devnetInfo.adapterMode === 'simulated' ? 'SIMULATED (Demo Safe)' : 'LIVE SOLANA DEVNET'}
+              </span>
+            </p>
+            <p>
               Devnet RPC:{' '}
               <span className="font-mono-tabular text-slate-200">
-                {devnetInfo.online ? `Live (Slot ${devnetInfo.slot})` : 'Devnet Standby'}
+                {!devnetInfo.rpcConfigured
+                  ? 'Not configured (Simulated Adapter active)'
+                  : devnetInfo.online
+                  ? `Live (Slot ${devnetInfo.slot})`
+                  : 'Configured (Standby)'}
               </span>
             </p>
             <p className="truncate">
-              pm-AMM Program: <span className="font-mono-tabular text-slate-300">{shortenAddress(PM_AMM_PROGRAM_ID, 8)}</span>
+              pm-AMM Program:{' '}
+              <span className="font-mono-tabular text-slate-300">
+                {devnetInfo.pmAmmProgramId
+                  ? shortenAddress(devnetInfo.pmAmmProgramId, 8)
+                  : 'Unconfigured (Simulated pm-AMM)'}
+              </span>
             </p>
             <p className="truncate">
-              Escrow Program: <span className="font-mono-tabular text-slate-300">{shortenAddress(devnetInfo.programId, 8)}</span>
+              Escrow Program:{' '}
+              <span className="font-mono-tabular text-slate-300">
+                {devnetInfo.programId
+                  ? shortenAddress(devnetInfo.programId, 8)
+                  : 'Unconfigured (Simulated Escrow)'}
+              </span>
             </p>
+            {runtimeConfig && (
+              <p className="text-[11px] text-slate-400">
+                Optional Integrations: Sports API{' '}
+                {runtimeConfig.services.sportsData.configured ? 'Live' : 'Sample Data'} · VeriBot{' '}
+                {runtimeConfig.services.geminiAi.configured ? 'Live AI' : 'Demo Offline'}
+              </p>
+            )}
             <div className="flex flex-wrap items-center gap-4 pt-1">
               <a
                 href="https://faucet.solana.com"
@@ -570,40 +627,51 @@ export function WalletView() {
               </tr>
             </thead>
             <tbody className="divide-y divide-white/10">
-              {ledger.map((item) => (
-                <tr key={item.id} className="hover:bg-white/[0.02]">
-                  <td className="py-3 px-6 font-medium text-white capitalize">
-                    {formatSnakeLabel(item.type)}
-                  </td>
-                  <td className="py-3 px-4 text-slate-300 max-w-xs truncate">
-                    {item.note || item.counterparty || item.idempotencyKey}
-                  </td>
-                  <td className="py-3 px-4 text-right font-mono-tabular text-slate-300">
-                    {formatSol(item.grossLamports, 4)}
-                  </td>
-                  <td className="py-3 px-4 text-right font-mono-tabular text-amber-300">
-                    {formatSol(item.appFeeLamports, 4)}
-                  </td>
-                  <td className="py-3 px-4 text-right font-mono-tabular text-white font-semibold">
-                    {formatSol(item.netLamports, 4)} SOL
-                  </td>
-                  <td className="py-3 px-6 text-right">
-                    {item.txSignature ? (
-                      <a
-                        href={getExplorerTxUrl(item.txSignature)}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="inline-flex items-center gap-1 text-sky-400 hover:text-sky-300"
-                      >
-                        Devnet Tx
-                        <ExternalLink className="w-3 h-3" />
-                      </a>
-                    ) : (
-                      <span className="text-emerald-300 capitalize">{item.status}</span>
-                    )}
-                  </td>
-                </tr>
-              ))}
+              {ledger.map((item) => {
+                const isSim = Boolean(
+                  item.isSimulated ||
+                    item.status === 'simulated' ||
+                    (item.txSignature && !isSafeExplorerTarget(item.txSignature))
+                );
+                return (
+                  <tr key={item.id} className="hover:bg-white/[0.02]">
+                    <td className="py-3 px-6 font-medium text-white capitalize">
+                      {formatSnakeLabel(item.type)}
+                    </td>
+                    <td className="py-3 px-4 text-slate-300 max-w-xs truncate">
+                      {item.note || item.counterparty || item.idempotencyKey}
+                    </td>
+                    <td className="py-3 px-4 text-right font-mono-tabular text-slate-300">
+                      {formatSol(item.grossLamports, 4)}
+                    </td>
+                    <td className="py-3 px-4 text-right font-mono-tabular text-amber-300">
+                      {formatSol(item.appFeeLamports, 4)}
+                    </td>
+                    <td className="py-3 px-4 text-right font-mono-tabular text-white font-semibold">
+                      {formatSol(item.netLamports, 4)} {isSim ? 'DEMO SOL' : 'SOL'}
+                    </td>
+                    <td className="py-3 px-6 text-right">
+                      {!isSim && item.txSignature && isSafeExplorerTarget(item.txSignature) ? (
+                        <a
+                          href={getExplorerTxUrl(item.txSignature)}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex items-center gap-1 text-sky-400 hover:text-sky-300"
+                        >
+                          Devnet Tx
+                          <ExternalLink className="w-3 h-3" />
+                        </a>
+                      ) : isSim ? (
+                        <span className="inline-flex items-center px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/30 text-[10px] font-semibold text-amber-300">
+                          SIMULATED
+                        </span>
+                      ) : (
+                        <span className="text-emerald-300 capitalize">{item.status}</span>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>

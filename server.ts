@@ -2,6 +2,7 @@ import 'dotenv/config';
 import express, { type Request, type Response, type NextFunction } from 'express';
 import path from 'node:path';
 import fs from 'node:fs';
+import os from 'node:os';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { createServer as createViteServer } from 'vite';
@@ -12,27 +13,36 @@ import { z } from 'zod';
 import { GoogleGenAI } from '@google/genai';
 import {
   calculateWithdrawalBreakdown,
-  DEFAULT_APP_FEE_BPS,
   validateInternalTransfer,
 } from './src/utils/escrowLogic';
+import { resolveVeriFiEnvConfig } from './src/utils/envConfig';
 import {
-  DEVNET_USDC_MINT,
-  DEVNET_USDG_MINT,
-  PM_AMM_PROGRAM_ID,
-} from './src/lib/pmAmm';
+  createDemoPredictionMarkets,
+  deriveSimulatedEscrowPda,
+  generateDemoVeriBotReply,
+} from './src/utils/simulatedSolanaAdapter';
+import { DEMO_SPORTS_FIXTURES } from './src/lib/seedData';
+import { LocalAuthStore } from './src/utils/localAuthStore';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT || 3000);
-const SOLANA_RPC_URL = process.env.SOLANA_RPC_URL || 'https://api.devnet.solana.com';
-const SOLANA_PROGRAM_ID =
-  process.env.SOLANA_PROGRAM_ID || '8yAq46dHnn4yFYcas3JhdUzToacpb1F2qdJqW1hrmaPJ';
-const VERIFI_TREASURY_PUBKEY =
-  process.env.VERIFI_TREASURY_PUBKEY || '8yAq46dHnn3LY2Ue8U7qGc3a5tUKvFvo7xVnzryujPip';
-const APP_FEE_BPS = Number(process.env.APP_FEE_BPS || DEFAULT_APP_FEE_BPS);
+const envConfig = resolveVeriFiEnvConfig(process.env);
+const { publicConfig, secrets } = envConfig;
+const APP_FEE_BPS = publicConfig.appFeeBps;
 
-const solanaConnection = new Connection(SOLANA_RPC_URL, 'confirmed');
+// Only initialize Solana RPC Connection when explicitly configured on Devnet/localnet.
+const solanaConnection =
+  publicConfig.services.solanaRpc.configured && publicConfig.services.solanaRpc.url
+    ? new Connection(publicConfig.services.solanaRpc.url, 'confirmed')
+    : null;
+
+if (publicConfig.demoMode) {
+  console.log(
+    `[Veri-Fi] DEMO_MODE=true | Solana Adapter=${publicConfig.solanaAdapterMode} | Sports=${publicConfig.services.sportsData.mode} | VeriBot=${publicConfig.services.geminiAi.mode}`
+  );
+}
 
 // Server-side idempotency & replay protection stores
 const processedTxSignatures = new Set<string>();
@@ -68,15 +78,21 @@ async function startServer() {
     next();
   });
 
-  // --- Health & Category Enforcement ---
+  // --- Health, Runtime Config & Category Enforcement ---
   app.get('/api/health', (_req, res) => {
     res.json({
       status: 'ok',
       app: 'Veri-Fi',
       cluster: 'devnet',
+      demoMode: publicConfig.demoMode,
+      solanaAdapterMode: publicConfig.solanaAdapterMode,
       appFeeBps: APP_FEE_BPS,
       timestamp: new Date().toISOString(),
     });
+  });
+
+  app.get('/api/config/status', (_req, res) => {
+    res.json(publicConfig);
   });
 
   app.get('/api/categories/status', (_req, res) => {
@@ -86,6 +102,11 @@ async function startServer() {
         location: { enabled: true, comingSoon: false },
         truth_or_dare: { enabled: true, comingSoon: false },
         movie_predictions: { enabled: true, comingSoon: false },
+        chess_games: { enabled: true, comingSoon: false },
+        coding: { enabled: true, comingSoon: false },
+        skill: { enabled: true, comingSoon: false },
+        fitness: { enabled: true, comingSoon: false },
+        general_knowledge: { enabled: true, comingSoon: false },
         other: { enabled: true, comingSoon: false },
         casino: { enabled: false, comingSoon: true },
         poker: { enabled: false, comingSoon: true },
@@ -125,8 +146,8 @@ async function startServer() {
     if (!parsed.success) {
       return res.status(400).json({ error: 'Invalid admin credentials payload.' });
     }
-    const expectedUser = process.env.ADMIN_USERNAME || 'ADMIN01';
-    const expectedPass = process.env.ADMIN_PASSWORD || '1234567890';
+    const expectedUser = secrets.adminUsername;
+    const expectedPass = secrets.adminPassword;
     const userOk = timingSafeStringEqual(parsed.data.username.trim(), expectedUser);
     const passOk = timingSafeStringEqual(parsed.data.password, expectedPass);
     if (!userOk || !passOk) {
@@ -139,8 +160,87 @@ async function startServer() {
     });
   });
 
-  // --- Solana Devnet RPC & Escrow Helpers ---
+  // --- App-Level Gmail + Password Auth Fallback (when Firebase Console Email/Password is disabled) ---
+  const localAuthStore = new LocalAuthStore(
+    path.join(os.tmpdir(), 'verifi_app_local_accounts.json')
+  );
+
+  const localRegisterSchema = z.object({
+    name: z.string().min(2).max(64),
+    nickname: z.string().min(2).max(32),
+    gmail: z.string().email().max(254),
+    password: z.string().min(6).max(128),
+    referralCode: z.string().max(24).optional(),
+    location: z.string().min(2).max(16),
+  });
+
+  const localLoginSchema = z.object({
+    gmail: z.string().email().max(254),
+    password: z.string().min(6).max(128),
+  });
+
+  app.post('/api/auth/local/register', rateLimit(25, 60_000), (req, res) => {
+    const parsed = localRegisterSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: 'Please complete all required registration fields.' });
+    }
+    const result = localAuthStore.register(parsed.data);
+    if (!result.ok) {
+      return res.status(result.status).json({ error: result.error });
+    }
+    return res.json({
+      ok: true,
+      mode: 'app_local_auth',
+      account: result.account,
+    });
+  });
+
+  app.post('/api/auth/local/login', rateLimit(25, 60_000), (req, res) => {
+    const parsed = localLoginSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: 'Enter a valid Gmail and password.' });
+    }
+    const result = localAuthStore.login(parsed.data.gmail, parsed.data.password);
+    if (!result.ok) {
+      return res.status(result.status).json({ error: result.error });
+    }
+    return res.json({
+      ok: true,
+      mode: 'app_local_auth',
+      account: result.account,
+    });
+  });
+
+  // --- Solana Devnet RPC & Escrow Helpers (with Simulated Adapter Fallback) ---
   app.get('/api/solana/devnet-info', async (_req, res) => {
+    const basePayload = {
+      cluster: 'devnet' as const,
+      demoMode: publicConfig.demoMode,
+      adapterMode: publicConfig.solanaAdapterMode,
+      solanaConfigured: publicConfig.services.escrowProgram.configured,
+      rpcConfigured: publicConfig.services.solanaRpc.configured,
+      rpcUrl: publicConfig.services.solanaRpc.url,
+      programId: publicConfig.services.escrowProgram.programId,
+      treasuryPubkey: publicConfig.services.escrowProgram.treasuryPubkey,
+      pmAmmConfigured: publicConfig.services.pmAmm.configured,
+      pmAmmProgramId: publicConfig.services.pmAmm.programId,
+      usdcMint: publicConfig.services.pmAmm.usdcMint,
+      usdgMint: publicConfig.services.pmAmm.usdgMint,
+      appFeeBps: APP_FEE_BPS,
+      mainnetBlocked: publicConfig.mainnetBlocked,
+      explorerBaseUrl: 'https://explorer.solana.com',
+      notices: publicConfig.notices,
+    };
+
+    if (!solanaConnection || !publicConfig.services.solanaRpc.configured) {
+      return res.json({
+        ...basePayload,
+        online: false,
+        simulated: true,
+        slot: null,
+      });
+    }
+
     try {
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), 3500);
@@ -152,26 +252,18 @@ async function startServer() {
         }),
       ]);
       clearTimeout(timeout);
-      res.json({
+      return res.json({
+        ...basePayload,
         online: true,
-        cluster: 'devnet',
-        rpcUrl: SOLANA_RPC_URL,
-        programId: SOLANA_PROGRAM_ID,
-        treasuryPubkey: VERIFI_TREASURY_PUBKEY,
-        appFeeBps: APP_FEE_BPS,
+        simulated: publicConfig.solanaAdapterMode === 'simulated',
         slot,
-        explorerBaseUrl: 'https://explorer.solana.com',
       });
     } catch {
-      res.json({
+      return res.json({
+        ...basePayload,
         online: false,
-        cluster: 'devnet',
-        rpcUrl: SOLANA_RPC_URL,
-        programId: SOLANA_PROGRAM_ID,
-        treasuryPubkey: VERIFI_TREASURY_PUBKEY,
-        appFeeBps: APP_FEE_BPS,
+        simulated: true,
         slot: null,
-        explorerBaseUrl: 'https://explorer.solana.com',
       });
     }
   });
@@ -214,11 +306,22 @@ async function startServer() {
     if (!parsed.success) {
       return res.status(400).json({ error: 'Invalid PDA derivation input.' });
     }
+    const configuredProgramId = publicConfig.services.escrowProgram.programId;
+    const configuredTreasury = publicConfig.services.escrowProgram.treasuryPubkey;
+
+    if (
+      publicConfig.solanaAdapterMode === 'simulated' ||
+      !configuredProgramId ||
+      (!parsed.data.creatorPubkey && !configuredTreasury)
+    ) {
+      return res.json(deriveSimulatedEscrowPda(parsed.data.challengeId));
+    }
+
     try {
-      const programId = new PublicKey(SOLANA_PROGRAM_ID);
+      const programId = new PublicKey(configuredProgramId);
       const creator = parsed.data.creatorPubkey
         ? new PublicKey(parsed.data.creatorPubkey)
-        : new PublicKey(VERIFI_TREASURY_PUBKEY);
+        : new PublicKey(configuredTreasury!);
       const [challengePda] = await PublicKey.findProgramAddress(
         [Buffer.from('challenge'), creator.toBytes(), Buffer.from(parsed.data.challengeId)],
         programId
@@ -228,6 +331,7 @@ async function startServer() {
         programId
       );
       return res.json({
+        simulated: false,
         programId: programId.toBase58(),
         challengePda: challengePda.toBase58(),
         vaultPda: vaultPda.toBase58(),
@@ -241,7 +345,7 @@ async function startServer() {
   });
 
   const verifyTxSchema = z.object({
-    signature: z.string().min(40).max(128),
+    signature: z.string().min(8).max(128),
     expectedRecipient: z.string().min(32).max(64).optional(),
     idempotencyKey: z.string().min(8).max(128).optional(),
   });
@@ -252,6 +356,15 @@ async function startServer() {
       return res.status(400).json({ error: 'Invalid transaction signature payload.' });
     }
     const { signature, idempotencyKey } = parsed.data;
+
+    if (signature.startsWith('sim_') || signature.startsWith('SIM_') || !solanaConnection) {
+      return res.status(400).json({
+        verified: false,
+        status: 'simulated',
+        error:
+          'Simulated or unconfigured-RPC transactions cannot be verified as confirmed Solana Devnet transactions.',
+      });
+    }
     if (processedTxSignatures.has(signature)) {
       return res.status(409).json({
         verified: false,
@@ -314,7 +427,7 @@ async function startServer() {
     }
   });
 
-  // --- PREDICT pm-AMM Solana Devnet Prediction Markets ---
+  // --- PREDICT pm-AMM Solana Devnet Prediction Markets (with DEMO MODE Adapter) ---
   let cachedOnChainMarkets: {
     fetchedAt: number;
     marketCount: number;
@@ -322,15 +435,38 @@ async function startServer() {
   } | null = null;
 
   app.get('/api/markets/onchain', async (req, res) => {
+    const pmCfg = publicConfig.services.pmAmm;
+    const rpcUrl = publicConfig.services.solanaRpc.url;
+
+    if (!pmCfg.configured || !rpcUrl || !pmCfg.programId) {
+      const demoMarkets = createDemoPredictionMarkets();
+      return res.json({
+        online: false,
+        adapterMode: 'simulated',
+        demoMode: publicConfig.demoMode,
+        isSampleData: true,
+        cached: false,
+        programId: pmCfg.programId,
+        usdcMint: pmCfg.usdcMint,
+        usdgMint: pmCfg.usdgMint,
+        marketCount: demoMarkets.length,
+        markets: demoMarkets,
+        notice: pmCfg.reason || 'Using simulated Gaussian pm-AMM DEMO markets.',
+      });
+    }
+
     const force = req.query.force === '1';
     const now = Date.now();
     if (!force && cachedOnChainMarkets && now - cachedOnChainMarkets.fetchedAt < 15_000) {
       return res.json({
         online: true,
+        adapterMode: 'devnet',
+        demoMode: publicConfig.demoMode,
+        isSampleData: false,
         cached: true,
-        programId: PM_AMM_PROGRAM_ID,
-        usdcMint: DEVNET_USDC_MINT,
-        usdgMint: DEVNET_USDG_MINT,
+        programId: pmCfg.programId,
+        usdcMint: pmCfg.usdcMint,
+        usdgMint: pmCfg.usdgMint,
         marketCount: cachedOnChainMarkets.marketCount,
         markets: cachedOnChainMarkets.markets,
       });
@@ -338,7 +474,12 @@ async function startServer() {
 
     try {
       const { fetchLivePmAmmMarkets } = await import('./src/lib/pmAmm');
-      const live = await fetchLivePmAmmMarkets(14, SOLANA_RPC_URL);
+      const live = await fetchLivePmAmmMarkets(14, rpcUrl, {
+        programId: pmCfg.programId,
+        rpcUrl,
+        usdcMint: pmCfg.usdcMint,
+        usdgMint: pmCfg.usdgMint,
+      });
       cachedOnChainMarkets = {
         fetchedAt: Date.now(),
         marketCount: live.marketCount,
@@ -346,19 +487,39 @@ async function startServer() {
       };
       return res.json({
         online: true,
+        adapterMode: 'devnet',
+        demoMode: publicConfig.demoMode,
+        isSampleData: false,
         cached: false,
-        programId: PM_AMM_PROGRAM_ID,
-        usdcMint: DEVNET_USDC_MINT,
-        usdgMint: DEVNET_USDG_MINT,
+        programId: pmCfg.programId,
+        usdcMint: pmCfg.usdcMint,
+        usdgMint: pmCfg.usdgMint,
         marketCount: live.marketCount,
         markets: live.markets,
       });
     } catch (err) {
+      if (publicConfig.demoMode) {
+        const demoMarkets = createDemoPredictionMarkets();
+        return res.json({
+          online: false,
+          adapterMode: 'simulated',
+          demoMode: true,
+          isSampleData: true,
+          cached: false,
+          programId: pmCfg.programId,
+          usdcMint: pmCfg.usdcMint,
+          usdgMint: pmCfg.usdgMint,
+          marketCount: demoMarkets.length,
+          markets: demoMarkets,
+          notice: 'Solana Devnet RPC unreachable — displaying clearly labeled DEMO sample markets.',
+        });
+      }
       return res.status(502).json({
         online: false,
-        programId: PM_AMM_PROGRAM_ID,
-        usdcMint: DEVNET_USDC_MINT,
-        usdgMint: DEVNET_USDG_MINT,
+        adapterMode: 'devnet',
+        programId: pmCfg.programId,
+        usdcMint: pmCfg.usdcMint,
+        usdgMint: pmCfg.usdgMint,
         marketCount: cachedOnChainMarkets?.marketCount ?? 0,
         markets: cachedOnChainMarkets?.markets ?? [],
         error:
@@ -370,15 +531,36 @@ async function startServer() {
   });
 
   app.get('/api/markets/wallet-balances/:pubkey', async (req, res) => {
+    const pmCfg = publicConfig.services.pmAmm;
+    const rpcUrl = publicConfig.services.solanaRpc.url;
+    if (!pmCfg.configured || !rpcUrl) {
+      return res.json({
+        ok: true,
+        adapterMode: 'simulated',
+        simulated: true,
+        pubkey: req.params.pubkey,
+        usdcMint: pmCfg.usdcMint,
+        usdgMint: pmCfg.usdgMint,
+        balances: null,
+        notice: 'Devnet pm-AMM or RPC is unconfigured; simulated DEMO USDC wallet active.',
+      });
+    }
     try {
       const pubkey = new PublicKey(req.params.pubkey).toBase58();
       const { fetchWalletTokenBalances } = await import('./src/lib/pmAmm');
-      const balances = await fetchWalletTokenBalances(pubkey, SOLANA_RPC_URL);
+      const balances = await fetchWalletTokenBalances(pubkey, rpcUrl, {
+        programId: pmCfg.programId,
+        rpcUrl,
+        usdcMint: pmCfg.usdcMint,
+        usdgMint: pmCfg.usdgMint,
+      });
       return res.json({
         ok: true,
+        adapterMode: 'devnet',
+        simulated: false,
         pubkey,
-        usdcMint: DEVNET_USDC_MINT,
-        usdgMint: DEVNET_USDG_MINT,
+        usdcMint: pmCfg.usdcMint,
+        usdgMint: pmCfg.usdgMint,
         balances,
       });
     } catch (err) {
@@ -390,7 +572,7 @@ async function startServer() {
   });
 
   const verifyMarketTxSchema = z.object({
-    signature: z.string().min(40).max(128),
+    signature: z.string().min(8).max(128),
   });
 
   app.post('/api/markets/verify-tx', async (req, res) => {
@@ -399,6 +581,22 @@ async function startServer() {
       return res.status(400).json({ verified: false, error: 'Invalid transaction signature.' });
     }
     const { signature } = parsed.data;
+    const pmAmmProgramId = publicConfig.services.pmAmm.programId;
+
+    if (
+      signature.startsWith('sim_') ||
+      signature.startsWith('SIM_') ||
+      !solanaConnection ||
+      !pmAmmProgramId
+    ) {
+      return res.status(400).json({
+        verified: false,
+        status: 'simulated',
+        error:
+          'Simulated pm-AMM transactions or unconfigured Devnet programs cannot be verified as confirmed on-chain transactions.',
+      });
+    }
+
     if (processedTxSignatures.has(signature)) {
       return res.status(409).json({
         verified: false,
@@ -426,10 +624,10 @@ async function startServer() {
       const invokedPrograms: string[] = tx.transaction.message.accountKeys.map((k) =>
         String(k.pubkey.toBase58())
       );
-      if (!invokedPrograms.includes(PM_AMM_PROGRAM_ID)) {
+      if (!invokedPrograms.includes(pmAmmProgramId)) {
         return res.status(400).json({
           verified: false,
-          error: `Transaction did not invoke pm-AMM program ${PM_AMM_PROGRAM_ID}.`,
+          error: `Transaction did not invoke pm-AMM program ${pmAmmProgramId}.`,
         });
       }
       processedTxSignatures.add(signature);
@@ -445,6 +643,69 @@ async function startServer() {
       return res.status(502).json({
         verified: false,
         error: err instanceof Error ? err.message : 'Devnet verification failed.',
+      });
+    }
+  });
+
+  // --- Optional Sports Data Feed (Sample Fixtures Fallback in Demo Mode) ---
+  app.get('/api/sports/fixtures', async (_req, res) => {
+    const sampleFixtures = DEMO_SPORTS_FIXTURES.map((fix) => ({
+      ...fix,
+      isDemoData: true,
+    }));
+
+    if (!secrets.sportsDataApiKey || !secrets.sportsDataApiUrl) {
+      return res.json({
+        ok: true,
+        mode: 'demo_sample',
+        isSampleData: true,
+        configured: Boolean(secrets.sportsDataApiKey),
+        notice:
+          'SPORTS_DATA_API_KEY is not configured — displaying clearly labeled DEMO sample sports fixtures.',
+        fixtures: sampleFixtures,
+      });
+    }
+
+    try {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 3500);
+      const response = await fetch(secrets.sportsDataApiUrl, {
+        headers: {
+          'X-API-Key': secrets.sportsDataApiKey,
+          Accept: 'application/json',
+        },
+        signal: controller.signal,
+      });
+      clearTimeout(timeout);
+      if (!response.ok) {
+        throw new Error(`Sports API returned HTTP ${response.status}`);
+      }
+      const rawData = (await response.json()) as { fixtures?: unknown[] };
+      if (!Array.isArray(rawData?.fixtures) || rawData.fixtures.length === 0) {
+        return res.json({
+          ok: true,
+          mode: 'demo_sample',
+          isSampleData: true,
+          configured: true,
+          notice: 'External sports feed returned no fixtures — displaying labeled DEMO sample fixtures.',
+          fixtures: sampleFixtures,
+        });
+      }
+      return res.json({
+        ok: true,
+        mode: 'live_api',
+        isSampleData: false,
+        configured: true,
+        fixtures: rawData.fixtures,
+      });
+    } catch {
+      return res.json({
+        ok: true,
+        mode: 'demo_sample',
+        isSampleData: true,
+        configured: Boolean(secrets.sportsDataApiKey),
+        notice: 'Live sports feed unavailable — displaying clearly labeled DEMO sample fixtures.',
+        fixtures: sampleFixtures,
       });
     }
   });
@@ -467,7 +728,8 @@ async function startServer() {
       );
       return res.json({
         ...breakdown,
-        treasuryPubkey: VERIFI_TREASURY_PUBKEY,
+        simulated: publicConfig.solanaAdapterMode === 'simulated',
+        treasuryPubkey: publicConfig.services.escrowProgram.treasuryPubkey,
         feeLabel: `App Fee: ${breakdown.appFeePercent}%`,
         networkFeeNote: 'Solana network transaction fee is separate and not part of the App Fee.',
       });
@@ -505,6 +767,419 @@ async function startServer() {
     return res.json({ ok: true, amountLamports: result.amountLamports });
   });
 
+  // --- CrowdCall Server-Enforced Endpoints (Call First, Reveal Later) ---
+  const crowdCallDataFile = path.join(__dirname, '.verifi-crowdcall.json');
+
+  interface ServerCrowdCallStore {
+    predictions: Array<{
+      id: string;
+      marketId: string;
+      marketTitle: string;
+      marketCategory: string;
+      userId: string;
+      username: string;
+      nickname?: string;
+      userAvatarUrl: string;
+      originalSide: 'YES' | 'NO';
+      originalConfidence: number;
+      currentSide: 'YES' | 'NO';
+      currentConfidence: number;
+      rationale?: string;
+      visibility: 'public' | 'group';
+      groupId?: string;
+      groupName?: string;
+      versions: Array<{
+        version: number;
+        side: 'YES' | 'NO';
+        confidence: number;
+        note?: string;
+        updatedAt: string;
+      }>;
+      createdAt: string;
+      updatedAt: string;
+    }>;
+    groups: Array<{
+      id: string;
+      name: string;
+      description: string;
+      category: string;
+      privacy: 'public' | 'private';
+      inviteCode?: string;
+      ownerUid: string;
+      ownerUsername: string;
+      memberUids: string[];
+      memberCount: number;
+      createdAt: string;
+      updatedAt: string;
+    }>;
+    commentReports: Array<{
+      id: string;
+      commentId: string;
+      marketId: string;
+      reportedByUid: string;
+      reason: string;
+      createdAt: string;
+      status: 'open' | 'reviewed';
+    }>;
+  }
+
+  function loadCrowdCallStore(): ServerCrowdCallStore {
+    try {
+      if (fs.existsSync(crowdCallDataFile)) {
+        const raw = fs.readFileSync(crowdCallDataFile, 'utf-8');
+        const parsed = JSON.parse(raw) as Partial<ServerCrowdCallStore>;
+        return {
+          predictions: Array.isArray(parsed.predictions) ? parsed.predictions : [],
+          groups: Array.isArray(parsed.groups) ? parsed.groups : [],
+          commentReports: Array.isArray(parsed.commentReports) ? parsed.commentReports : [],
+        };
+      }
+    } catch {
+      // Fallback to clean store
+    }
+    return { predictions: [], groups: [], commentReports: [] };
+  }
+
+  function saveCrowdCallStore(storeData: ServerCrowdCallStore): void {
+    try {
+      fs.writeFileSync(crowdCallDataFile, JSON.stringify(storeData, null, 2), 'utf-8');
+    } catch {
+      // Non-fatal in ephemeral containers
+    }
+  }
+
+  const crowdCallStore = loadCrowdCallStore();
+
+  function canAccessGroup(
+    group: ServerCrowdCallStore['groups'][number] | undefined,
+    viewerUid?: string
+  ): boolean {
+    if (!group) return false;
+    if (group.privacy === 'public') return true;
+    if (!viewerUid) return false;
+    return group.ownerUid === viewerUid || group.memberUids.includes(viewerUid);
+  }
+
+  app.get('/api/crowdcall/state', (req, res) => {
+    const viewerUid = typeof req.query.viewerUid === 'string' ? req.query.viewerUid.trim() : '';
+    const groupsById = new Map(crowdCallStore.groups.map((g) => [g.id, g]));
+
+    const visibleGroups = crowdCallStore.groups.map((g) => ({
+      ...g,
+      inviteCode: g.ownerUid === viewerUid ? g.inviteCode : undefined,
+    }));
+
+    const visiblePredictions = crowdCallStore.predictions.filter((p) => {
+      if (p.visibility === 'public') return true;
+      if (!p.groupId) return p.userId === viewerUid;
+      return canAccessGroup(groupsById.get(p.groupId), viewerUid);
+    });
+
+    res.json({
+      predictions: visiblePredictions,
+      groups: visibleGroups,
+      commentReports: crowdCallStore.commentReports,
+    });
+  });
+
+  app.get('/api/crowdcall/consensus', (req, res) => {
+    const marketId = typeof req.query.marketId === 'string' ? req.query.marketId.trim() : '';
+    const viewerUid = typeof req.query.viewerUid === 'string' ? req.query.viewerUid.trim() : '';
+    const marketResolved = req.query.resolved === 'true';
+    const pmAmmYesProb = Number(req.query.pmAmmYesProb ?? 0.5);
+
+    if (!marketId) {
+      return res.status(400).json({ error: 'marketId is required.' });
+    }
+
+    const groupsById = new Map(crowdCallStore.groups.map((g) => [g.id, g]));
+    const visibleCalls = crowdCallStore.predictions.filter((p) => {
+      if (p.marketId !== marketId) return false;
+      if (p.visibility === 'public') return true;
+      if (!p.groupId) return p.userId === viewerUid;
+      return canAccessGroup(groupsById.get(p.groupId), viewerUid);
+    });
+
+    const viewerCall = viewerUid
+      ? visibleCalls.find((p) => p.userId === viewerUid) ?? null
+      : null;
+    const revealed = marketResolved || Boolean(viewerCall);
+    const totalCalls = visibleCalls.length;
+    const pmAmmYesPct = Math.round((Number.isFinite(pmAmmYesProb) ? pmAmmYesProb : 0.5) * 1000) / 10;
+
+    if (!revealed) {
+      return res.json({
+        marketId,
+        revealed: false,
+        totalCalls,
+        yesCount: 0,
+        noCount: 0,
+        yesPct: null,
+        noPct: null,
+        avgConfidencePct: null,
+        pmAmmYesPct,
+        viewerCall: null,
+      });
+    }
+
+    const yesCount = visibleCalls.filter((p) => p.originalSide === 'YES').length;
+    const noCount = totalCalls - yesCount;
+    const yesPct = totalCalls > 0 ? Math.round((yesCount / totalCalls) * 1000) / 10 : 50;
+    const noPct = totalCalls > 0 ? Math.round((noCount / totalCalls) * 1000) / 10 : 50;
+    const avgConfidencePct =
+      totalCalls > 0
+        ? Math.round(
+            (visibleCalls.reduce((acc, c) => acc + c.originalConfidence, 0) / totalCalls) * 10
+          ) / 10
+        : null;
+
+    return res.json({
+      marketId,
+      revealed: true,
+      totalCalls,
+      yesCount,
+      noCount,
+      yesPct,
+      noPct,
+      avgConfidencePct,
+      pmAmmYesPct,
+      viewerCall,
+    });
+  });
+
+  const crowdCallPredictSchema = z.object({
+    marketId: z.string().min(1).max(128),
+    marketTitle: z.string().min(3).max(200),
+    marketCategory: z.string().min(2).max(40),
+    marketClosingTime: z.string().min(4).max(64).optional(),
+    marketResolved: z.boolean().optional(),
+    userId: z.string().min(1).max(128),
+    username: z.string().min(1).max(64),
+    nickname: z.string().max(64).optional(),
+    userAvatarUrl: z.string().max(500).optional(),
+    side: z.enum(['YES', 'NO']),
+    confidence: z.number().int().min(50).max(99),
+    rationale: z.string().max(500).optional(),
+    visibility: z.enum(['public', 'group']).default('public'),
+    groupId: z.string().max(128).optional(),
+  });
+
+  app.post('/api/crowdcall/predict', (req, res) => {
+    const parsed = crowdCallPredictSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: 'Invalid CrowdCall prediction payload.' });
+    }
+    const data = parsed.data;
+    if (data.marketResolved) {
+      return res.status(400).json({ error: 'Market is already resolved.' });
+    }
+    if (data.marketClosingTime && Date.now() >= Date.parse(data.marketClosingTime)) {
+      return res.status(400).json({ error: 'Market closing time has passed.' });
+    }
+
+    const existing = crowdCallStore.predictions.find(
+      (p) => p.marketId === data.marketId && p.userId === data.userId
+    );
+    if (existing) {
+      return res.status(409).json({
+        error:
+          'Duplicate prediction blocked: each user can submit only one original CrowdCall per market.',
+      });
+    }
+
+    let groupName: string | undefined;
+    if (data.visibility === 'group') {
+      const grp = crowdCallStore.groups.find((g) => g.id === data.groupId);
+      if (!grp) {
+        return res.status(404).json({ error: 'Selected prediction group was not found.' });
+      }
+      if (!canAccessGroup(grp, data.userId)) {
+        return res.status(403).json({
+          error: 'Unauthorized: join this private prediction group before posting into it.',
+        });
+      }
+      groupName = grp.name;
+    }
+
+    const nowIso = new Date().toISOString();
+    const record = {
+      id: `cc_${data.marketId}_${data.userId}`.replace(/[^a-zA-Z0-9_-]/g, '_'),
+      marketId: data.marketId,
+      marketTitle: data.marketTitle,
+      marketCategory: data.marketCategory,
+      userId: data.userId,
+      username: data.username,
+      nickname: data.nickname,
+      userAvatarUrl: data.userAvatarUrl || '',
+      originalSide: data.side,
+      originalConfidence: data.confidence,
+      currentSide: data.side,
+      currentConfidence: data.confidence,
+      rationale: data.rationale?.trim() || undefined,
+      visibility: data.visibility,
+      groupId: data.visibility === 'group' ? data.groupId : undefined,
+      groupName,
+      versions: [],
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    crowdCallStore.predictions.unshift(record);
+    saveCrowdCallStore(crowdCallStore);
+    return res.status(201).json({ prediction: record });
+  });
+
+  const crowdCallUpdateSchema = z.object({
+    predictionId: z.string().min(1).max(160),
+    userId: z.string().min(1).max(128),
+    side: z.enum(['YES', 'NO']),
+    confidence: z.number().int().min(50).max(99),
+    note: z.string().max(300).optional(),
+    marketClosingTime: z.string().optional(),
+    marketResolved: z.boolean().optional(),
+  });
+
+  app.post('/api/crowdcall/predict/update', (req, res) => {
+    const parsed = crowdCallUpdateSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: 'Invalid versioned stance update payload.' });
+    }
+    const { predictionId, userId, side, confidence, note, marketClosingTime, marketResolved } =
+      parsed.data;
+
+    if (marketResolved) {
+      return res.status(400).json({ error: 'Cannot update stance after market resolution.' });
+    }
+    if (marketClosingTime && Date.now() >= Date.parse(marketClosingTime)) {
+      return res.status(400).json({ error: 'Market closing time has passed.' });
+    }
+
+    const idx = crowdCallStore.predictions.findIndex((p) => p.id === predictionId);
+    if (idx === -1) {
+      return res.status(404).json({ error: 'CrowdCall prediction not found.' });
+    }
+    const existing = crowdCallStore.predictions[idx];
+    if (existing.userId !== userId) {
+      return res.status(403).json({ error: 'Only the original predictor can add a stance update.' });
+    }
+
+    const nowIso = new Date().toISOString();
+    const updated = {
+      ...existing,
+      // originalSide, originalConfidence, and createdAt remain strictly untouched
+      currentSide: side,
+      currentConfidence: confidence,
+      versions: [
+        ...existing.versions,
+        {
+          version: existing.versions.length + 1,
+          side,
+          confidence,
+          note: note?.trim() || undefined,
+          updatedAt: nowIso,
+        },
+      ],
+      updatedAt: nowIso,
+    };
+
+    crowdCallStore.predictions[idx] = updated;
+    saveCrowdCallStore(crowdCallStore);
+    return res.json({ prediction: updated });
+  });
+
+  const createGroupSchema = z.object({
+    name: z.string().min(3).max(80),
+    description: z.string().min(5).max(400),
+    category: z.string().min(2).max(40),
+    privacy: z.enum(['public', 'private']),
+    ownerUid: z.string().min(1).max(128),
+    ownerUsername: z.string().min(1).max(64),
+  });
+
+  app.post('/api/crowdcall/groups', (req, res) => {
+    const parsed = createGroupSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: 'Invalid prediction group payload.' });
+    }
+    const data = parsed.data;
+    const nowIso = new Date().toISOString();
+    const group = {
+      id: `grp_${crypto.randomBytes(4).toString('hex')}`,
+      name: data.name.trim(),
+      description: data.description.trim(),
+      category: data.category,
+      privacy: data.privacy,
+      inviteCode:
+        data.privacy === 'private'
+          ? `CC-${crypto.randomBytes(3).toString('hex').toUpperCase()}`
+          : undefined,
+      ownerUid: data.ownerUid,
+      ownerUsername: data.ownerUsername,
+      memberUids: [data.ownerUid],
+      memberCount: 1,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    crowdCallStore.groups.unshift(group);
+    saveCrowdCallStore(crowdCallStore);
+    return res.status(201).json({ group });
+  });
+
+  const joinGroupSchema = z.object({
+    userId: z.string().min(1).max(128),
+    inviteCode: z.string().max(32).optional(),
+  });
+
+  app.post('/api/crowdcall/groups/:groupId/join', (req, res) => {
+    const parsed = joinGroupSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: 'Invalid join request payload.' });
+    }
+    const grp = crowdCallStore.groups.find((g) => g.id === req.params.groupId);
+    if (!grp) {
+      return res.status(404).json({ error: 'Prediction group not found.' });
+    }
+    if (grp.memberUids.includes(parsed.data.userId)) {
+      return res.json({ group: grp });
+    }
+    if (grp.privacy === 'private') {
+      const provided = (parsed.data.inviteCode || '').trim().toUpperCase();
+      if (!provided || provided !== (grp.inviteCode || '').toUpperCase()) {
+        return res.status(403).json({ error: 'Valid private group invite code is required.' });
+      }
+    }
+    grp.memberUids.push(parsed.data.userId);
+    grp.memberCount = grp.memberUids.length;
+    grp.updatedAt = new Date().toISOString();
+    saveCrowdCallStore(crowdCallStore);
+    return res.json({ group: grp });
+  });
+
+  const commentReportSchema = z.object({
+    marketId: z.string().min(1).max(128),
+    reportedByUid: z.string().min(1).max(128),
+    reason: z.string().min(3).max(300),
+  });
+
+  app.post('/api/crowdcall/comments/:commentId/report', (req, res) => {
+    const parsed = commentReportSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: 'Provide a clear reason (3–300 characters).' });
+    }
+    const report = {
+      id: `rep_${crypto.randomBytes(4).toString('hex')}`,
+      commentId: req.params.commentId,
+      marketId: parsed.data.marketId,
+      reportedByUid: parsed.data.reportedByUid,
+      reason: parsed.data.reason.trim(),
+      createdAt: new Date().toISOString(),
+      status: 'open' as const,
+    };
+    crowdCallStore.commentReports.unshift(report);
+    saveCrowdCallStore(crowdCallStore);
+    return res.status(201).json({ report });
+  });
+
   // --- VeriBot AI Assistant (Server-Side Gemini API) ---
   const veribotSchema = z.object({
     message: z.string().min(1).max(2000),
@@ -515,19 +1190,32 @@ async function startServer() {
         challengeCategory: z.string().optional(),
         challengeRules: z.string().optional(),
         challengeStatus: z.string().optional(),
+        marketTitle: z.string().optional(),
+        pmAmmYesPct: z.number().optional(),
+        userAccuracyPct: z.number().nullable().optional(),
+        userResolvedCount: z.number().optional(),
+        discussionSnippet: z.string().optional(),
       })
       .optional(),
   });
 
-  const VERIBOT_SYSTEM_INSTRUCTION = `You are VeriBot, the official AI assistant for Veri-Fi, a social prediction-market platform on Solana Devnet with a peer-to-peer Challenge Arena.
-Your purpose is to help users understand PREDICT's Gaussian pm-AMM protocol (Program ID ${PM_AMM_PROGRAM_ID}), YES/NO outcome shares, USDC collateral on Devnet, market resolution rules & authoritative evidence sources, dispute procedures, the Two-Wallet System (Veri-Fi App Wallet vs Phantom/Solflare), the 2% App Fee on App Wallet withdrawals, and Challenge Arena PDA escrow.
+  const pmAmmDescriptor = publicConfig.services.pmAmm.programId
+    ? `Program ID ${publicConfig.services.pmAmm.programId}`
+    : 'Simulated Gaussian pm-AMM in DEMO MODE';
+
+  const VERIBOT_SYSTEM_INSTRUCTION = `You are VeriBot, the official AI assistant for Veri-Fi ("Bet. Chat. Win."), a social prediction and peer-to-peer challenge platform on Solana Devnet.
+Your purpose is to help users understand:
+1. CrowdCall ("Call First, Reveal Later"): how users lock an independent YES/NO prediction + confidence (50%-99%) with server timestamps before seeing crowd consensus or comparing against pm-AMM probabilities, how accuracy % is calculated strictly from immutable original calls on resolved markets, and how versioned stance updates work separately.
+2. PREDICT's Gaussian pm-AMM protocol (${pmAmmDescriptor}), YES/NO outcome shares, USDC collateral on Devnet, market resolution rules, and authoritative evidence sources.
+3. Challenge Someone: crafting unambiguous, verifiable rules & winning conditions for direct peer-to-peer challenges (Sports, Chess & Games, Coding, Skill, Fitness, General Knowledge, Location, Truth or Dare, Custom), Two-Wallet System (Veri-Fi App Wallet vs Phantom/Solflare), 2% App Fee on App Wallet withdrawals, and escrow states.
+4. Community Discussions: summarizing key arguments when discussion context is supplied.
 
 STRICT SECURITY RULES YOU MUST NEVER VIOLATE:
 1. NEVER request, accept, or ask users to share private keys or seed phrases.
-2. NEVER claim you can sign transactions, transfer funds, modify market probabilities, or alter outcomes.
+2. NEVER claim you can sign transactions, transfer funds, modify market probabilities, bypass smart-contract escrow, or alter outcomes.
 3. NEVER independently declare market winners or authorize smart-contract settlement. Only the disclosed on-chain market authority can sign resolve_market after closing time.
 4. NEVER fabricate live market prices, balances, or fake Solana transaction confirmations. If you do not have verified data, state clearly what is unknown.
-5. Remind users that initial blockchain activity runs on Solana Devnet with Devnet SOL and Circle Devnet USDC, and that Casino and Poker in Challenge Arena remain Coming Soon and disabled.
+5. Remind users that initial blockchain activity runs on Solana Devnet (or Simulated Demo Mode) and that Casino and Poker remain Coming Soon and disabled.
 Keep responses clear, structured, concise, and helpful.`;
 
   app.post('/api/veribot', async (req, res) => {
@@ -536,8 +1224,20 @@ Keep responses clear, structured, concise, and helpful.`;
       return res.status(400).json({ error: 'Please enter a valid message for VeriBot.' });
     }
 
-    const apiKey = process.env.GEMINI_API_KEY;
-    if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
+    const apiKey = secrets.geminiApiKey;
+    if (!apiKey) {
+      if (publicConfig.demoMode) {
+        return res.json({
+          reply: generateDemoVeriBotReply({
+            message: parsed.data.message,
+            context: parsed.data.context,
+          }),
+          mode: 'demo_offline',
+          isSimulated: true,
+          notice:
+            'GEMINI_API_KEY is not configured — VeriBot is responding in DEMO / Offline Assistant mode.',
+        });
+      }
       return res.status(503).json({
         error:
           'GEMINI_API_KEY is not configured on the server. Add GEMINI_API_KEY in Settings > Secrets to enable VeriBot.',
@@ -556,7 +1256,7 @@ Keep responses clear, structured, concise, and helpful.`;
 
       const ctx = parsed.data.context;
       const contextBlock = ctx
-        ? `\n[Authorized View Context]\nTab: ${ctx.activeTab || 'dashboard'}\nChallenge: ${ctx.challengeTitle || 'None'} (${ctx.challengeCategory || 'N/A'}, Status: ${ctx.challengeStatus || 'N/A'})\nRules: ${ctx.challengeRules || 'N/A'}\n`
+        ? `\n[Authorized View Context]\nTab: ${ctx.activeTab || 'dashboard'}\nMarket: ${ctx.marketTitle || 'None'} (pm-AMM YES: ${ctx.pmAmmYesPct !== undefined ? `${ctx.pmAmmYesPct}%` : 'N/A'})\nUser CrowdCall Stats: ${ctx.userAccuracyPct !== undefined && ctx.userAccuracyPct !== null ? `${ctx.userAccuracyPct}% accuracy across ${ctx.userResolvedCount ?? 0} resolved` : `${ctx.userResolvedCount ?? 0} resolved calls`}\nChallenge: ${ctx.challengeTitle || 'None'} (${ctx.challengeCategory || 'N/A'}, Status: ${ctx.challengeStatus || 'N/A'})\nChallenge Rules: ${ctx.challengeRules || 'N/A'}\nDiscussion Context: ${ctx.discussionSnippet || 'None'}\n`
         : '';
 
       const response = await ai.models.generateContent({
